@@ -1,7 +1,4 @@
-"""YAML Config parser with JSON Schema validation.
-
-Mirrors apps/worker/src/config-parser.ts
-"""
+"""YAML Config parser with JSON Schema validation."""
 
 import json
 import re
@@ -21,7 +18,7 @@ from ada.src.types.config import (
 )
 from ada.src.types.errors import ErrorCode, PentestError
 
-# Paths — schema lives in apps/worker/configs/ (shared across both workers)
+# Paths — schema lives in <repo root>/worker/configs/
 _CONFIGS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "worker" / "configs"
 
 _DANGEROUS_PATTERNS: list[re.Pattern] = [
