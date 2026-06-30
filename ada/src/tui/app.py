@@ -21,10 +21,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Footer, Header, Input, RichLog, Static
 
 from ada.src.engagement import EngagementManager
-from ada.src.operator import create_operator, stream_operator
+from ada.src.operator import create_operator, resume_operator, stream_operator
 from ada.src.tools.scope import Scope
 
 _HELP = """[b]Commands[/b]
@@ -34,6 +35,10 @@ _HELP = """[b]Commands[/b]
   /scope                 show scope    /scope add <x>    /scope all
   /import <path>         import a scan file into the graph
   /report [type]         generate a report (technical|executive|scorecard)
+  /agent --list          list specialist agents
+  /agent <name> <target> run one specialist agent against a target
+  /tools                 tool / intel / cache health report
+  /pipeline <url> <repo> run the full 5-phase web-pentest pipeline
   /circuit               verify Tor + rotate circuit (NEWNYM)
   /vnc                   open the interactive Tor Browser (noVNC)
   /help                  this help     /quit             exit
@@ -42,6 +47,42 @@ Then just type, e.g.:  Analyze scanme.nmap.org
 """
 
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+class ApprovalModal(ModalScreen[list[dict]]):
+    """Blocking approve/reject prompt for a pending HITL interrupt.
+
+    v1: approve-all / reject-all per interrupt batch — no in-modal arg editing.
+    """
+
+    CSS = """
+    ApprovalModal { align: center middle; }
+    #approval-box {
+        width: 70%; max-width: 90; border: thick $warning; padding: 1 2;
+        background: $surface;
+    }
+    #approval-buttons { dock: bottom; height: 3; padding-top: 1; }
+    """
+
+    def __init__(self, request: dict) -> None:
+        super().__init__()
+        self.request = request  # HITLRequest: {"action_requests": [...], "review_configs": [...]}
+
+    def compose(self) -> ComposeResult:
+        lines = ["[b $warning]Approval required[/b $warning]"]
+        for ar in self.request.get("action_requests", []):
+            args = str(ar.get("args", ""))[:200]
+            lines.append(f"\n[b]{ar.get('name', '?')}[/b]\n  {ar.get('description', '')}\n  args: {args}")
+        with Vertical(id="approval-box"):
+            yield Static("\n".join(lines))
+            with Horizontal(id="approval-buttons"):
+                yield Button("Approve", id="approve", variant="success")
+                yield Button("Reject", id="reject", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        n = len(self.request.get("action_requests", [])) or 1
+        decision = "approve" if event.button.id == "approve" else "reject"
+        self.dismiss([{"type": decision} for _ in range(n)])
 
 
 class SentinelApp(App):
@@ -68,6 +109,7 @@ class SentinelApp(App):
         self.operator = None
         self.transport = "CLEARNET"
         self.checkpointer = InMemorySaver()
+        self.pipeline_checkpointer = None  # lazily created on first /pipeline run
 
     # ── layout ───────────────────────────────────────────────────────
     def compose(self) -> ComposeResult:
@@ -176,6 +218,31 @@ class SentinelApp(App):
                 self._say("[yellow]Open an engagement first.[/yellow]")
                 return
             self._generate_report(args[0] if args else "technical")
+        elif cmd == "/agent":
+            if not args or args[0] == "--list":
+                self._say(self._list_agents_text())
+                return
+            if self.engagement is None:
+                self._say("[yellow]Open an engagement first.[/yellow]")
+                return
+            name, target = args[0], (args[1] if len(args) > 1 else None)
+            if not target:
+                self._say("[yellow]Usage: /agent <name> <target>[/yellow]")
+                return
+            self._say(f"[cyan]> agent {name} {target}[/cyan]")
+            self._run_agent(name, target)
+        elif cmd == "/tools":
+            self._run_tools()
+        elif cmd == "/pipeline":
+            if self.engagement is None:
+                self._say("[yellow]Open an engagement first.[/yellow]")
+                return
+            if len(args) < 2:
+                self._say("[yellow]Usage: /pipeline <url> <repo>[/yellow]")
+                return
+            url, repo = args[0], args[1]
+            self._say(f"[cyan]> pipeline {url} {repo}[/cyan]")
+            self._run_pipeline(url, repo)
         elif cmd == "/circuit":
             self.action_circuit()
         elif cmd == "/vnc":
@@ -238,14 +305,33 @@ class SentinelApp(App):
     # ── operator turn (async worker) ─────────────────────────────────
     @work(exclusive=False, group="turn")
     async def _run_turn(self, text: str) -> None:
-        tasks = self.query_one("#tasks", RichLog)
         if self.operator is None:
             self._say("[dim]building operator…[/dim]")
             self.operator = await create_operator(self.engagement, checkpointer=self.checkpointer)
+
+        def resume(decisions: list[dict]):
+            return resume_operator(
+                self.operator, self.engagement.name, decisions, engagement=self.engagement
+            )
+
+        await self._drive_generic(stream_operator(
+            self.operator, text, thread_id=self.engagement.name, engagement=self.engagement
+        ), resume)
+
+    async def _drive_generic(self, stream, resume_fn=None) -> None:
+        """Consume a deepagents event stream, handling the HITL approval gate.
+
+        Shared by the operator chat turn, ``/agent``, and any other caller
+        whose stream is shaped like :func:`ada.src.agent_stream.astream_agent_turn`
+        (token/tool_start/tool_end/approval_required/message/error). On
+        ``approval_required`` this shows :class:`ApprovalModal`, then — if a
+        ``resume_fn(decisions) -> AsyncIterator[dict]`` was supplied — recurses
+        into the resumed stream. The recursive call already refreshes the
+        panes, so this level returns without doing it twice.
+        """
+        tasks = self.query_one("#tasks", RichLog)
         try:
-            async for ev in stream_operator(
-                self.operator, text, thread_id=self.engagement.name, engagement=self.engagement
-            ):
+            async for ev in stream:
                 kind = ev.get("kind")
                 if kind == "token":
                     self.query_one("#transcript", RichLog).write(ev["text"], expand=False)
@@ -255,8 +341,114 @@ class SentinelApp(App):
                     tasks.write(f"[green]✓ {ev['tool']}[/green]")
                 elif kind == "error":
                     self._say(f"[red]error: {ev['error']}[/red]")
+                elif kind == "approval_required":
+                    decisions = await self.push_screen_wait(ApprovalModal(ev["request"]))
+                    verb = "approved" if decisions[0]["type"] == "approve" else "rejected"
+                    self._say(f"[yellow]{verb}[/yellow]")
+                    if resume_fn is not None:
+                        await self._drive_generic(resume_fn(decisions), resume_fn)
+                    return
                 elif kind == "message":
                     pass
+        finally:
+            self._refresh_panes()
+
+    # ── /agent, /tools (async workers) ─────────────────────────────────
+    def _list_agents_text(self) -> str:
+        from ada.src.types.agents import AGENTS
+        from ada.src.types.standalone_agents import STANDALONE_AGENTS
+
+        lines = ["[b]Specialist agents[/b] (use: /agent <name> <target>)"]
+        for name, defn in STANDALONE_AGENTS.items():
+            lines.append(f"  {name:<24} {defn.display_name}")
+        lines.append("\n[dim]Pipeline-phase agents (run via /pipeline, not directly):[/dim]")
+        lines.append("  " + ", ".join(AGENTS))
+        return "\n".join(lines)
+
+    @work(exclusive=False, group="agent")
+    async def _run_agent(self, name: str, target: str) -> None:
+        from ada.src.standalone import create_standalone_agent, resume_standalone_agent, stream_standalone_agent
+        from ada.src.types.agents import get_any_agent_definition
+
+        if get_any_agent_definition(name) is None:
+            self._say(f"[red]Unknown agent '{name}'. /agent --list to see options.[/red]")
+            return
+
+        self._say("[dim]building agent…[/dim]")
+        agent = await create_standalone_agent(
+            name, target, self.engagement.workspace,
+            scope=self.engagement.scope, checkpointer=self.checkpointer,
+        )
+        thread_id = f"{self.engagement.name}:agent:{name}"
+
+        def resume(decisions: list[dict]):
+            return resume_standalone_agent(agent, thread_id, decisions)
+
+        await self._drive_generic(
+            stream_standalone_agent(agent, name, target, thread_id=thread_id), resume
+        )
+
+    @work(exclusive=False, group="tools")
+    async def _run_tools(self) -> None:
+        from ada.src.services.tool_health import tool_doctor_report
+
+        self._say("[dim]checking tools…[/dim]")
+        report = await asyncio.to_thread(tool_doctor_report)
+        self._say(report)
+
+    # ── /pipeline (async worker) ─────────────────────────────────────
+    @work(exclusive=False, group="pipeline")
+    async def _run_pipeline(self, url: str, repo: str) -> None:
+        from ada.src.pipeline import run_pipeline
+
+        if self.pipeline_checkpointer is None:
+            self.pipeline_checkpointer = InMemorySaver()
+
+        thread_id = f"{self.engagement.name}:pipeline"
+        self._say(f"[dim]starting pipeline against {url}…[/dim]")
+        gen = await run_pipeline(
+            web_url=url, repo_path=repo, stream=True,
+            thread_id=thread_id, checkpointer_param=self.pipeline_checkpointer,
+        )
+        await self._drive_pipeline(gen, thread_id)
+
+    async def _drive_pipeline(self, gen, thread_id: str) -> None:
+        """Consume a ``run_pipeline(stream=True)`` chunk stream.
+
+        Pipeline chunks are raw LangGraph ``astream()`` output
+        (``{node_name: partial_PipelineState}``), a different shape from the
+        deepagents-turn events :meth:`_drive_generic` handles — so this stays
+        a separate, dedicated driver rather than being forced through it.
+        """
+        from ada.src.pipeline import resume_pipeline
+
+        tasks = self.query_one("#tasks", RichLog)
+        try:
+            async for chunk in gen:
+                if not isinstance(chunk, dict):
+                    continue
+                for node, partial in chunk.items():
+                    if not isinstance(partial, dict):
+                        continue
+                    if partial.get("current_phase"):
+                        tasks.write(f"[cyan]phase: {partial['current_phase']}[/cyan] ({node})")
+                    if partial.get("error"):
+                        self._say(f"[red]pipeline error: {partial['error']}[/red]")
+                    if partial.get("interrupted") and partial.get("interrupt_request"):
+                        decisions = await self.push_screen_wait(
+                            ApprovalModal(partial["interrupt_request"])
+                        )
+                        decision = "approved" if decisions[0]["type"] == "approve" else "rejected"
+                        self._say(f"[yellow]pipeline {decision}[/yellow]")
+                        result = await resume_pipeline(
+                            thread_id, decision=decision,
+                            checkpointer_param=self.pipeline_checkpointer,
+                        )
+                        if result.get("status") == "completed":
+                            self._say("[green]pipeline complete[/green]")
+                        return
+                    if partial.get("status") == "completed":
+                        self._say("[green]pipeline complete[/green]")
         finally:
             self._refresh_panes()
 

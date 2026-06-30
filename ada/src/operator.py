@@ -5,8 +5,10 @@ plans, asks for approval, runs the sandboxed tools, reasons over the engagement
 attack graph, and recalls durable memory. It keeps conversational state via a
 checkpointer keyed on the engagement, so a "yes" continues a proposed plan.
 
-(Per the MVP scope, approval is conversational; delegating to the 13 specialist
-agents as subagents and per-tool HITL interrupts are later refinements.)
+Per-tool approval is a hard HITL gate (``OPERATOR_INTERRUPT_ON``), not just
+conversational: the run pauses before intrusive tool calls and the TUI shows
+an approve/reject prompt. Delegating to the 13 specialist agents as subagents
+is a later refinement.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Any, AsyncIterator
 from deepagents import create_deep_agent
 
 from ada.src.agent import _resolve_model
+from ada.src.agent_stream import astream_agent_turn, build_resume_command
 from ada.src.backends import create_shannon_backend
 from ada.src.middleware import AuditMiddleware
 from ada.src.services.prompt_manager import load_prompt
@@ -25,7 +28,13 @@ from ada.src.types.audit import SessionMetadata
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["create_operator", "stream_operator", "OPERATOR_TOOLS"]
+__all__ = [
+    "create_operator",
+    "stream_operator",
+    "resume_operator",
+    "OPERATOR_TOOLS",
+    "OPERATOR_INTERRUPT_ON",
+]
 
 OPERATOR_TOOLS = [
     "run_security_tool",
@@ -35,6 +44,10 @@ OPERATOR_TOOLS = [
     "query_attack_graph",
     "memory_search",
 ]
+
+# The only intrusive tool the operator can call — everything else in
+# OPERATOR_TOOLS is read-only/passive and stays auto-approved.
+OPERATOR_INTERRUPT_ON: dict[str, bool] = {"run_security_tool": True}
 
 
 async def create_operator(
@@ -77,7 +90,7 @@ async def create_operator(
         backend=backend,
         middleware=[audit],
         checkpointer=checkpointer,
-        interrupt_on=interrupt_on,
+        interrupt_on=interrupt_on if interrupt_on is not None else OPERATOR_INTERRUPT_ON,
     )
 
 
@@ -90,51 +103,56 @@ async def stream_operator(
 ) -> AsyncIterator[dict]:
     """Drive one operator turn, yielding UI-friendly events.
 
-    Yields dicts: {"kind": "tool_start"|"tool_end"|"token"|"message"|"error", ...}.
-    After the turn, syncs the graph into durable memory (best-effort).
+    Yields dicts: {"kind": "tool_start"|"tool_end"|"token"|"approval_required"|"message"|"error", ...}.
+    After a turn that completes (not one that pauses for approval), syncs the
+    graph into durable memory (best-effort).
     """
     config = {"configurable": {"thread_id": thread_id}}
     inp = {"messages": [{"role": "user", "content": message}]}
 
-    try:
-        async for event in agent.astream_events(inp, config, version="v2"):
-            etype = event.get("event")
-            name = event.get("name", "")
-            if etype == "on_tool_start":
-                yield {"kind": "tool_start", "tool": name,
-                       "input": event.get("data", {}).get("input")}
-            elif etype == "on_tool_end":
-                out = event.get("data", {}).get("output")
-                yield {"kind": "tool_end", "tool": name, "output": _short(out)}
-            elif etype == "on_chat_model_stream":
-                chunk = event.get("data", {}).get("chunk")
-                text = getattr(chunk, "content", "") if chunk is not None else ""
-                if isinstance(text, list):  # content blocks
-                    text = "".join(b.get("text", "") for b in text if isinstance(b, dict))
-                if text:
-                    yield {"kind": "token", "text": text}
-    except Exception as exc:
-        logger.exception("operator turn failed")
-        yield {"kind": "error", "error": str(exc)}
+    async for ev in astream_agent_turn(agent, inp, config=config):
+        yield ev
+        if ev["kind"] in ("approval_required", "error"):
+            return
+
+    await _sync_memory(engagement)
+
+
+async def resume_operator(
+    agent: Any,
+    thread_id: str,
+    decisions: list[dict],
+    *,
+    engagement=None,
+) -> AsyncIterator[dict]:
+    """Resume an operator turn that paused on an ``approval_required`` event.
+
+    ``decisions`` is one ``{"type": "approve"|"reject"}`` dict per pending
+    action request, in the same order the original request listed them.
+    """
+    config = {"configurable": {"thread_id": thread_id}}
+    command = build_resume_command(decisions)
+
+    async for ev in astream_agent_turn(agent, command, config=config):
+        yield ev
+        if ev["kind"] in ("approval_required", "error"):
+            return
+
+    await _sync_memory(engagement)
+
+
+async def _sync_memory(engagement) -> None:
+    """Best-effort: refresh durable memory from the (possibly updated) graph."""
+    if engagement is None:
         return
+    try:
+        import asyncio
 
-    # Best-effort: refresh durable memory from the (possibly updated) graph.
-    if engagement is not None:
-        try:
-            import asyncio
+        from ada.src.memory import MemoryStore
 
-            from ada.src.memory import MemoryStore
-
-            store = MemoryStore()
-            if store.enabled:
-                await asyncio.to_thread(store.sync, engagement.load_graph(), engagement.name)
-            store.close()
-        except Exception as exc:
-            logger.debug("memory sync skipped: %s", exc)
-
-    yield {"kind": "message", "text": "[turn complete]"}
-
-
-def _short(value: Any, limit: int = 500) -> str:
-    s = str(value)
-    return s if len(s) <= limit else s[:limit] + "…"
+        store = MemoryStore()
+        if store.enabled:
+            await asyncio.to_thread(store.sync, engagement.load_graph(), engagement.name)
+        store.close()
+    except Exception as exc:
+        logger.debug("memory sync skipped: %s", exc)

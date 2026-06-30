@@ -1,11 +1,17 @@
-"""Main entry point for the Shannon worker.
+"""Internal Python entry point behind the Ada agent runtime.
 
-Replaces apps/worker/src/temporal/worker.ts
+The user-facing surface is the `ada` Rust CLI (crates/ada-cli), which only
+exposes `tui`/`setup`/`uninstall` — bare `ada` launches the TUI directly, and
+agent/tools/report/pipeline functionality lives as slash commands inside it
+(see ada/src/tui/app.py). This module's subcommand dispatch (`agent`,
+`tools`, `report`, pipeline-mode `--url`/`--repo`) is kept as an internal,
+undocumented interface for scripting and tests that want to drive the
+pipeline/agents without going through Textual.
 
 Usage:
-    python -m shannon.main --url https://example.com --repo /path/to/repo
-    python -m shannon.main --url https://example.com --repo /path/to/repo --config config.yaml
-    python -m shannon.main --url https://example.com --repo /path/to/repo --testing
+    python -m ada.src.main --url https://example.com --repo /path/to/repo
+    python -m ada.src.main --url https://example.com --repo /path/to/repo --config config.yaml
+    python -m ada.src.main --url https://example.com --repo /path/to/repo --testing
 """
 
 import argparse
@@ -295,38 +301,14 @@ async def run_agent_async(argv: list[str]) -> int:
 
 def run_tools_command(argv: list[str]) -> int:
     """`tools doctor` — report tool availability and intel/cache health."""
-    from ada.src.services.cache import cache_dir
-    from ada.src.tools.tool_registry import ToolRegistry
+    from ada.src.services.tool_health import tool_doctor_report
 
     sub = argv[0] if argv else "doctor"
     if sub != "doctor":
         print(f"Unknown tools subcommand '{sub}'. Try: tools doctor", file=sys.stderr)
         return 1
 
-    registry = ToolRegistry()
-    print(registry.summary())
-
-    print("\nPlugins (ada.tools entry points):")
-    if registry.plugins:
-        for name in registry.plugins:
-            print(f"  ✓ {name}")
-    else:
-        print("  none discovered")
-
-    print("\nIntelligence sources:")
-    print(f"  NVD API key:  {'set' if os.environ.get('SHANNON_NVD_API_KEY') else 'unset (lower rate limit)'}")
-    print(f"  LLM API key:  {'set' if os.environ.get('ANTHROPIC_API_KEY') else 'unset'}")
-
-    print("\nCache:")
-    base = cache_dir()
-    print(f"  Directory: {base}")
-    for ns in ("mitre", "kev"):
-        d = base / ns
-        files = list(d.glob("*.json")) if d.exists() else []
-        print(f"  {ns}: {'cached' if files else 'empty'}")
-
-    available = sum(1 for v in registry.check_all().values() if v)
-    print(f"\n{available}/{len(registry.check_all())} tools available on PATH.")
+    print(tool_doctor_report())
     return 0
 
 
@@ -366,15 +348,20 @@ def run_report_command(argv: list[str]) -> int:
     return 0
 
 
-_USAGE = """ada — AI Security Operator
+_USAGE = """ada.src.main — internal Python entry point (scripting/tests only)
+
+The `ada` command (crates/ada-cli) is the user-facing CLI: bare `ada` launches
+the TUI; agent/tools/report/pipeline functionality lives as slash commands
+inside it (/agent, /tools, /report, /pipeline). This module's subcommands
+below are kept for scripts/tests that want to drive things without Textual.
 
 Usage:
-  ada tui                                Launch the Sentinel workstation (TUI)
-  ada agent --list                       List the specialist agents
-  ada agent <name> --target <t> [opts]   Run one agent against a target
-  ada tools doctor                       Report tool / intelligence / cache health
-  ada report -e <engagement> [opts]      Render a report from engagement findings
-  ada --url <url> --repo <path> [opts]   Run the full web-pentest pipeline
+  python -m ada.src.main tui                                Launch the TUI directly
+  python -m ada.src.main agent --list                       List the specialist agents
+  python -m ada.src.main agent <name> --target <t> [opts]   Run one agent against a target
+  python -m ada.src.main tools doctor                       Report tool / intelligence / cache health
+  python -m ada.src.main report -e <engagement> [opts]      Render a report from engagement findings
+  python -m ada.src.main --url <url> --repo <path> [opts]   Run the full web-pentest pipeline
 
 Common agent options:
   --workspace <dir>     Engagement workspace (default ./engagement)
@@ -382,12 +369,6 @@ Common agent options:
   --scope-domain <d>    Add an in-scope domain (repeatable)
   --scope-cidr <c>      Add an in-scope CIDR (repeatable)
   --scope-all           Disable scope enforcement (authorized use only)
-
-Examples:
-  ada agent --list
-  ada agent security-research --target "Apache 2.4.49"
-  ada agent reconnaissance --target example.com --workspace ./engagement
-  ada tools doctor
 """
 
 

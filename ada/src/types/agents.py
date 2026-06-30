@@ -201,3 +201,25 @@ PLAYWRIGHT_SESSION_MAPPING: dict[str, PlaywrightSession] = {
     "exploit-authz": "agent5",
     "report-executive": "agent3",
 }
+
+
+def get_any_agent_definition(name: str) -> "AgentDefinition | None":
+    """Look up an agent by name across both registries (pipeline + standalone).
+
+    ``AGENTS`` (pipeline-phase agents) and ``STANDALONE_AGENTS`` (the 15
+    specialists) use disjoint key namespaces and stay separate registries —
+    this is just a single lookup surface for callers like the TUI's `/agent`
+    command that need to search both without caring which one a name lives in.
+    Imports ``standalone_agents`` lazily to avoid a circular import (that
+    module imports ``AgentDefinition`` from here).
+    """
+    from ada.src.types.standalone_agents import STANDALONE_AGENTS
+
+    return AGENTS.get(name) or STANDALONE_AGENTS.get(name)
+
+
+def list_all_agent_names() -> list[str]:
+    """All agent names across both registries (pipeline + standalone)."""
+    from ada.src.types.standalone_agents import STANDALONE_AGENTS
+
+    return list(AGENTS) + list(STANDALONE_AGENTS)

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 if TYPE_CHECKING:
     from ada.src.tools.scope import Scope
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from deepagents import create_deep_agent
 
 from ada.src.agent import _resolve_model
+from ada.src.agent_stream import astream_agent_turn, build_resume_command
 from ada.src.backends import create_shannon_backend
 from ada.src.middleware import AuditMiddleware, ValidationMiddleware
 from ada.src.services.prompt_manager import load_prompt
@@ -29,7 +30,13 @@ from ada.src.tools.agent_tools import build_tools
 from ada.src.types.audit import SessionMetadata
 from ada.src.types.standalone_agents import get_standalone_agent
 
-__all__ = ["standalone_deliverables_dir", "create_standalone_agent", "run_standalone_agent"]
+__all__ = [
+    "standalone_deliverables_dir",
+    "create_standalone_agent",
+    "run_standalone_agent",
+    "stream_standalone_agent",
+    "resume_standalone_agent",
+]
 
 
 def standalone_deliverables_dir(workspace: str) -> Path:
@@ -178,17 +185,25 @@ async def run_standalone_agent(
     start = time.time()
     message = f"Run the {agent_def.display_name} against the target: {target}"
     error: str | None = None
+    needs_approval = False
     num_messages = 0
     try:
         result = await agent.ainvoke({"messages": [{"role": "user", "content": message}]})
         if isinstance(result, dict):
             num_messages = len(result.get("messages", []))
+            # A paused (interrupted) graph never reaches its deliverable write —
+            # report that explicitly instead of letting the missing-file check
+            # below silently report this as a generic "failed" run.
+            needs_approval = bool(result.get("__interrupt__"))
     except Exception as exc:  # surface failure rather than crash the CLI
         error = str(exc)
 
     deliverable_file = deliverables_path / agent_def.deliverable_filename
     produced = deliverable_file.exists() and deliverable_file.stat().st_size > 0
-    status = "completed" if (produced and not error) else "failed"
+    if needs_approval:
+        status = "needs_approval"
+    else:
+        status = "completed" if (produced and not error) else "failed"
 
     # Emit a Finding Packet (P6 handover) derived from the engagement graph so
     # the next agent can pick up context without re-running tools. Best-effort.
@@ -223,3 +238,38 @@ async def run_standalone_agent(
         "messages": num_messages,
         "error": error,
     }
+
+
+async def stream_standalone_agent(
+    agent: Any,
+    agent_name: str,
+    target: str,
+    *,
+    thread_id: str,
+) -> AsyncIterator[dict]:
+    """Drive one standalone-agent run, yielding UI events (incl. ``approval_required``).
+
+    Counterpart to :func:`run_standalone_agent` for callers that want a live
+    event stream (e.g. the TUI's ``/agent`` slash command) instead of a single
+    blocking result. ``agent`` must come from :func:`create_standalone_agent`.
+    """
+    agent_def = get_standalone_agent(agent_name)
+    message = f"Run the {agent_def.display_name} against the target: {target}"
+    config = {"configurable": {"thread_id": thread_id}}
+    inp = {"messages": [{"role": "user", "content": message}]}
+
+    async for ev in astream_agent_turn(agent, inp, config=config):
+        yield ev
+
+
+async def resume_standalone_agent(
+    agent: Any,
+    thread_id: str,
+    decisions: list[dict],
+) -> AsyncIterator[dict]:
+    """Resume a standalone-agent run that paused on an ``approval_required`` event."""
+    config = {"configurable": {"thread_id": thread_id}}
+    command = build_resume_command(decisions)
+
+    async for ev in astream_agent_turn(agent, command, config=config):
+        yield ev

@@ -354,14 +354,17 @@ async def test_hitl_interrupts():
         "agent_metrics": {},
         "final_report": None,
         "interrupted": False,
-        "interrupt_tool": None,
+        "interrupt_request": None,
     }
     # Simulate interrupt state
     state["interrupted"] = True
-    state["interrupt_tool"] = "write_file"
+    state["interrupt_request"] = {
+        "action_requests": [{"name": "write_file", "args": {}}],
+        "review_configs": [],
+    }
     state["status"] = "interrupted"
     assert state["interrupted"] is True
-    assert state["interrupt_tool"] == "write_file"
+    assert state["interrupt_request"]["action_requests"][0]["name"] == "write_file"
     assert state["status"] == "interrupted"
 
     # 3. Verify resume_pipeline detects no pending interrupt

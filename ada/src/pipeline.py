@@ -118,7 +118,7 @@ class PipelineState(TypedDict, total=False):
 
     # HITL interrupt state
     interrupted: bool
-    interrupt_tool: str | None  # which tool triggered the interrupt
+    interrupt_request: dict[str, Any] | None  # the pending HITLRequest, if interrupted
 
     # Attack chain (generated during exploit phase)
     attack_chain: dict | None  # serialised AttackChain.to_dict()
@@ -314,19 +314,15 @@ def build_pipeline_graph(
             })
             completed = list(state.get("completed_agents", []))
 
-            # Check for pending interrupts
-            interrupted = False
-            interrupt_tool = None
-            if isinstance(result, dict):
-                # Look for interrupt indicators in the result
-                next_val = result.get("next") or result.get("__next__")
-                if next_val and len(next_val) > 0:
-                    interrupted = True
-                    interrupt_tool = str(next_val)
+            # Check for pending interrupts. ainvoke() on a paused graph returns
+            # {**latest_state, "__interrupt__": [Interrupt(value=HITLRequest, ...), ...]}
+            # — not "next"/"__next__" (those are StateSnapshot attributes from
+            # aget_state(), never keys in an ainvoke() result dict).
+            interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
 
-            if interrupted:
+            if interrupts:
                 state["interrupted"] = True
-                state["interrupt_tool"] = interrupt_tool
+                state["interrupt_request"] = interrupts[0].value
                 state["status"] = "interrupted"
                 return {**state, "current_phase": "exploitation"}
 
@@ -447,7 +443,7 @@ async def run_pipeline(
         "agent_metrics": {},
         "final_report": None,
         "interrupted": False,
-        "interrupt_tool": None,
+        "interrupt_request": None,
         "attack_chain": None,
     }
 
@@ -491,12 +487,17 @@ async def resume_pipeline(
         # No pending interrupts — nothing to resume
         return state.values
 
-    resume_value: dict[str, Any] = {"approved": True}
+    # HumanInTheLoopMiddleware expects {"decisions": [Decision, ...]}, one per
+    # pending action request, in order — not an {"approved": True}-shaped value.
+    request = state.values.get("interrupt_request") or {}
+    n = len(request.get("action_requests") or [None])
     if decision == "rejected":
-        resume_value = {"rejected": True}
+        decisions: list[dict[str, Any]] = [{"type": "reject"} for _ in range(n)]
     elif decision == "edit" and edited_args:
-        resume_value = {"edited_args": edited_args}
+        decisions = [{"type": "edit", "edited_action": edited_args} for _ in range(n)]
+    else:
+        decisions = [{"type": "approve"} for _ in range(n)]
 
-    result = await graph.ainvoke(Command(resume=resume_value), config)
+    result = await graph.ainvoke(Command(resume={"decisions": decisions}), config)
 
     return result if isinstance(result, dict) else result[0] if isinstance(result, list) else {}
