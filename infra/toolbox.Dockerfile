@@ -1,0 +1,79 @@
+# ada-toolbox — the sandboxed security toolset image.
+#
+# Each tool run by ContainerExecutionBackend executes as:
+#   docker run --rm --network ada-egress --cap-drop ALL -u 1000:1000 \
+#       -v <workspace>:/work -w /work ada-toolbox:latest <tool> <args...>
+#
+# Kali is used as the base because it packages the broad offensive toolset the
+# registry exposes; ProjectDiscovery tools are added via `go install` (pinned)
+# and a few others via pipx. Build:  docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
+#
+# NOTE: this image is large (multi-GB) and is intentionally NOT built in CI by
+# default. Rebuild it deliberately when the registry's toolset changes.
+
+FROM kalilinux/kali-rolling:latest
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOPATH=/opt/go \
+    PATH=/opt/go/bin:/usr/local/go/bin:/root/.local/bin:/usr/local/bin:$PATH \
+    PIPX_HOME=/opt/pipx \
+    PIPX_BIN_DIR=/usr/local/bin
+
+# ── apt-packaged tools ────────────────────────────────────────────────
+# Covers: nmap, masscan, sqlmap, ffuf, gobuster, amass, whatweb, nikto,
+# yara, exiftool, dnstwist, dnsutils, tshark, sleuthkit(fls), crackmapexec,
+# recon-ng, theharvester, dalfox, commix, exploitdb(searchsploit), seclists,
+# plus golang + pipx + git for the rest.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl wget git unzip jq \
+        golang-go python3 python3-pip pipx \
+        proxychains4 \
+        nmap masscan sqlmap ffuf gobuster amass whatweb nikto \
+        yara libimage-exiftool-perl dnstwist dnsutils \
+        tshark sleuthkit \
+        crackmapexec recon-ng theharvester commix \
+        exploitdb seclists \
+    && rm -rf /var/lib/apt/lists/*
+
+# Tor routing config — the executor prepends `proxychains4 -q -f` to Tor-routed
+# tool commands so any CLI tool tunnels through the tor-proxy sidecar (DNS too).
+COPY infra/proxychains4.conf /etc/proxychains4.conf
+
+# ── ProjectDiscovery + Go tools (pinned) ──────────────────────────────
+RUN go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7 && \
+    go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7 && \
+    go install github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.3 && \
+    go install github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1 && \
+    go install github.com/projectdiscovery/httpx/cmd/httpx@v1.6.9 && \
+    go install github.com/projectdiscovery/katana/cmd/katana@v1.1.2 && \
+    go install github.com/projectdiscovery/tlsx/cmd/tlsx@v1.1.6 && \
+    go install github.com/lc/gau/v2/cmd/gau@v2.2.4 && \
+    go install github.com/hahwul/dalfox/v2@v2.9.3 && \
+    nuclei -update-templates || true
+
+# ── pip / pipx tools ──────────────────────────────────────────────────
+# schemathesis (API fuzzing), prowler (cloud), bloodhound-python (AD),
+# volatility3 (provides `vol`).
+RUN pipx install schemathesis==4.13.0 && \
+    pipx install prowler==4.5.0 && \
+    pipx install bloodhound==1.7.2 && \
+    pipx install volatility3==2.7.0
+
+# ── trivy (container/IaC scanner) ─────────────────────────────────────
+RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+        | sh -s -- -b /usr/local/bin v0.55.2
+
+# ── docker-bench-security (script) ────────────────────────────────────
+RUN git clone --depth 1 https://github.com/docker/docker-bench-security.git /opt/docker-bench-security && \
+    printf '#!/bin/sh\ncd /opt/docker-bench-security && exec ./docker-bench-security.sh "$@"\n' \
+        > /usr/local/bin/docker-bench-security && \
+    chmod +x /usr/local/bin/docker-bench-security
+
+# Non-root runtime user (matches ADA_TOOLBOX_USER default 1000:1000).
+RUN useradd -m -u 1000 -s /bin/bash operator && \
+    mkdir -p /work && chown operator:operator /work
+WORKDIR /work
+USER operator
+
+# No ENTRYPOINT: the container is invoked as `docker run ada-toolbox <tool> <args>`,
+# so the tool command passed by ContainerExecutionBackend runs directly.

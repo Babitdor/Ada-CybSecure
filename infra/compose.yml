@@ -1,0 +1,113 @@
+# Sentinel — portable AI security workstation.
+#
+#   neo4j     — graph memory (attack graph mirror)
+#   qdrant    — semantic memory (finding recall)
+#   sentinel  — the TUI; launches per-scan toolbox containers via the docker socket
+#
+# Usage:
+#   docker network create ada-egress
+#   docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
+#   docker compose -f infra/compose.yml up -d neo4j qdrant
+#   ANTHROPIC_API_KEY=... docker compose -f infra/compose.yml run --rm sentinel
+#       → drops you into the workstation; type:  /new acme example.com  then  Analyze example.com
+
+networks:
+  ada-egress:
+    external: true   # created out-of-band; manage its egress policy separately
+  # Tor routing network. Per-scan toolbox containers join this by name when a
+  # run is Tor-routed; tor-proxy is the only egress. Explicit `name:` so the
+  # literal `ada-tor` the executor passes to `docker run --network` resolves.
+  ada-tor:
+    name: ada-tor
+
+services:
+  # Tor transport — SOCKS5 (9050), HTTP via privoxy (8118), control (9051).
+  tor-proxy:
+    image: dperson/torproxy
+    container_name: ada-tor-proxy
+    volumes:
+      - ../tor/torrc:/etc/tor/torrc:ro
+    networks:
+      - ada-tor
+    restart: unless-stopped
+
+  # Interactive Tor Browser (Firefox ESR + Playwright + noVNC). Open
+  # http://localhost:6080 for manual dark-web exploration (CAPTCHAs, logins).
+  tor-browser:
+    image: ada-tor-browser:latest
+    build:
+      context: ..
+      dockerfile: infra/tor-browser.Dockerfile
+    container_name: ada-tor-browser
+    environment:
+      TOR_PROXY: tor-proxy:9050
+    ports:
+      - "127.0.0.1:6080:6080"   # noVNC web UI (local only)
+    depends_on:
+      - tor-proxy
+    networks:
+      - ada-tor
+    profiles: ["tor-browser"]   # opt-in: `--profile tor-browser`
+
+  neo4j:
+    image: neo4j:5
+    environment:
+      NEO4J_AUTH: neo4j/ada-local-pass
+    ports:
+      - "7474:7474"   # browser
+      - "7687:7687"   # bolt
+    volumes:
+      - neo4j-data:/data
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  sentinel:
+    image: ada-app:latest
+    build:
+      context: ..
+      dockerfile: infra/app.Dockerfile
+    stdin_open: true     # interactive TUI
+    tty: true
+    depends_on:
+      - neo4j
+      - qdrant
+      - tor-proxy
+    environment:
+      ADA_ENGAGEMENTS: /engagements
+      ADA_EXECUTION_BACKEND: container
+      ADA_TOOLBOX_IMAGE: ada-toolbox:latest
+      ADA_TOOLBOX_NETWORK: ada-egress
+      ADA_CACHE_DIR: /cache
+      ADA_NEO4J_URI: bolt://neo4j:7687
+      ADA_NEO4J_USER: neo4j
+      ADA_NEO4J_PASSWORD: ada-local-pass
+      ADA_QDRANT_URL: http://qdrant:6333
+      # Tor routing — toolbox containers are launched on this network and reach
+      # the proxy by name; the app computes SOCKS_PROXY/HTTP_PROXY from these.
+      ADA_TOR_NETWORK: ada-tor
+      ADA_TOR_PROXY_HOST: tor-proxy
+      ADA_TOR_SOCKS_PORT: "9050"
+      ADA_TOR_HTTP_PORT: "8118"
+      ADA_TOR_CONTROL_PORT: "9051"
+      # Sibling toolbox mounts resolve on the host — map the engagements dir:
+      ADA_CONTAINER_WORKSPACE_ROOT: /engagements
+      ADA_HOST_WORKSPACE_ROOT: ${PWD}/engagements
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SHANNON_NVD_API_KEY: ${SHANNON_NVD_API_KEY:-}
+    networks:
+      - default      # reach neo4j / qdrant
+      - ada-tor      # run the Tor verification gate against tor-proxy:9050
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./engagements:/engagements
+      - ada-cache:/cache
+
+volumes:
+  neo4j-data:
+  qdrant-data:
+  ada-cache:

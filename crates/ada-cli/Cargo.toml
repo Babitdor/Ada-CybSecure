@@ -1,0 +1,15 @@
+[package]
+name = "ada-cli"
+version = "0.1.0"
+edition = "2021"
+description = "ADA — AI Security Operator CLI (Rust frontend)"
+
+[[bin]]
+name = "ada"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+dialoguer = "0.11"

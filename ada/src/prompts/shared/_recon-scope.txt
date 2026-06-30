@@ -1,0 +1,9 @@
+**ENGAGEMENT SCOPE**
+
+- Only assets that resolve to the authorized target domain, its discovered subdomains,
+  and the in-scope ASN/CIDR ranges are within scope.
+- Out-of-scope by default: third-party services (CDNs, mail providers, analytics),
+  shared-hosting neighbours, and any IP outside the authorized CIDR.
+- When scope is ambiguous, treat the asset as OUT of scope and flag it for human review
+  rather than scanning it.
+- All activity must stay within the bounds of the authorization granted for this test.

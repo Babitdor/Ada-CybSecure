@@ -1,0 +1,21 @@
+**AVAILABLE RECONNAISSANCE TOOLS**
+
+Run command-line tools through the `run_security_tool` tool. You do NOT pass a raw
+shell command — you pass the **tool name** and the **target**, and the harness runs a
+safe, fixed command template and parses the results into the shared attack graph.
+
+- **subfinder** — passive subdomain enumeration (`run_security_tool("subfinder", <domain>)`)
+- **amass** — attack-surface mapping / DNS enumeration (`run_security_tool("amass", <domain>)`)
+- **naabu** — fast port discovery on live hosts (`run_security_tool("naabu", <host>)`)
+- **masscan** — fastest TCP port scanner (`run_security_tool("masscan", <target>)`)
+- **nmap** — service/version detection and scripts (`run_security_tool("nmap", <host>)`)
+- **dnsx** — multi-purpose DNS query toolkit (`run_security_tool("dnsx", <domain>)`)
+- **httpx** — HTTP probing for live host discovery (`run_security_tool("httpx", <target>)`)
+- **katana** — web crawler / endpoint discovery (`run_security_tool("katana", <url>)`)
+- **gau** — fetch all known URLs from web archives (`run_security_tool("gau", <domain>)`)
+- **tlsx** — TLS/SSL certificate enumeration (`run_security_tool("tlsx", <host>)`)
+- **whatweb** — web technology fingerprinting (`run_security_tool("whatweb", <url>)`)
+
+Use `query_attack_graph` to read what previous agents have already discovered so you
+do not re-scan known assets. Parsed hosts, services, and findings are persisted
+automatically; raw output is saved under `scratchpad/` for evidence.

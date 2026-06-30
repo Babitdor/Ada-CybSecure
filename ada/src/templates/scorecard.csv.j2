@@ -1,0 +1,4 @@
+severity,cvss,cve,title,host,discovered_by
+{% for v in vulnerabilities -%}
+{{ v.severity }},{{ v.cvss_score or "" }},{{ v.cve or "" }},"{{ (v.title or "")|replace('"','""') }}",{{ v.host or "" }},{{ v.discovered_by or "" }}
+{% endfor -%}

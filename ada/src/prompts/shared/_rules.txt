@@ -1,0 +1,10 @@
+**RULES OF ENGAGEMENT**
+
+- Operate only against authorized, in-scope targets. Never pivot to out-of-scope assets.
+- Be non-destructive: do not delete data, disrupt services, or run denial-of-service
+  level activity. Rate-limit all tooling.
+- Prefer passive techniques first; escalate to active testing only when needed and safe.
+- Record every action with enough detail to reproduce it (command, target, timestamp).
+- Attach a confidence level (HIGH / MEDIUM / LOW) to every finding and avoid false positives.
+- Stop and surface for human review if you encounter sensitive data, signs of a prior
+  compromise, or anything that falls outside the agreed rules of engagement.
