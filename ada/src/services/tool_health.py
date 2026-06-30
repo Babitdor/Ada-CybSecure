@@ -26,9 +26,12 @@ def tool_doctor_report() -> str:
 
     lines.append("\nIntelligence sources:")
     lines.append(
-        f"  NVD API key:  {'set' if os.environ.get('SHANNON_NVD_API_KEY') else 'unset (lower rate limit)'}"
+        f"  NVD API key:  {'set' if os.environ.get('ADA_NVD_API_KEY') else 'unset (lower rate limit)'}"
     )
-    lines.append(f"  LLM API key:  {'set' if os.environ.get('ANTHROPIC_API_KEY') else 'unset'}")
+    lines.append(
+        f"  LLM provider: ollama ({os.environ.get('ADA_LLM_MODEL', 'deepseek-v4-flash:cloud')}"
+        f" @ {os.environ.get('ADA_LLM_BASE_URL', 'http://localhost:11434')})"
+    )
 
     lines.append("\nCache:")
     base = cache_dir()

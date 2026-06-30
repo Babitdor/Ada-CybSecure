@@ -53,14 +53,14 @@ def parse_cli_args() -> argparse.Namespace:
     """Parse command line arguments.
 
     Supports two modes:
-      1. Named: python -m shannon.main --url https://example.com --repo /path/to/repo
-      2. Positional: python -m shannon.main https://example.com /path/to/repo [options...]
-         (compatible with existing CLI dispatch from apps/cli/src/docker.ts)
+      1. Named: python -m ada.src.main --url https://example.com --repo /path/to/repo
+      2. Positional: python -m ada.src.main https://example.com /path/to/repo [options...]
+         (kept for compatibility with older dispatch tooling)
 
     Mirrors apps/worker/src/temporal/worker.ts → parseCliArgs()
     """
     parser = argparse.ArgumentParser(
-        description="Shannon - Autonomous white-box AI pentester",
+        description="Ada - Autonomous white-box AI pentester",
     )
 
     # Positional args (compatible with existing docker.ts dispatch)
@@ -127,7 +127,7 @@ async def run_async(args: argparse.Namespace) -> int:
     deliverables_path = deliverables_dir(repo_path)
 
     # Create workflow/session ID
-    workflow_id = args.workflow_id or f"shannon-{int(time.time())}"
+    workflow_id = args.workflow_id or f"ada-{int(time.time())}"
 
     # Build session metadata
     session_metadata = SessionMetadata(
@@ -143,14 +143,13 @@ async def run_async(args: argparse.Namespace) -> int:
         prompt_dir = str(Path(prompt_dir).resolve())
         print(f"Using prompt directory: {prompt_dir}")
 
-    # API key — Ollama provider doesn't need Anthropic key
-    using_ollama = os.environ.get("SHANNON_LLM_PROVIDER") == "ollama"
-    api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key and not using_ollama:
-        print("Warning: No API key found. Set ANTHROPIC_API_KEY or pass --api-key", file=sys.stderr)
+    # Ada uses Ollama exclusively — no API key is required for a local daemon.
+    # Cloud Ollama endpoints (e.g. ollama.com) take their key from ADA_LLM_API_KEY,
+    # not from this CLI flag; --api-key is kept for forward compatibility only.
+    api_key = args.api_key or os.environ.get("ADA_LLM_API_KEY")
 
     # Run the pipeline
-    print(f"Starting Shannon pipeline for {url}")
+    print(f"Starting Ada pipeline for {url}")
     print(f"  Repo path: {repo_path}")
     print(f"  Deliverables: {deliverables_path}")
     print(f"  Workflow: {workflow_id}")
@@ -270,9 +269,6 @@ async def run_agent_async(argv: list[str]) -> int:
     if not args.target:
         print("Error: --target is required to run an agent.", file=sys.stderr)
         return 1
-
-    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("SHANNON_LLM_PROVIDER")):
-        print("Warning: No API key found. Set ANTHROPIC_API_KEY.", file=sys.stderr)
 
     workspace = str(Path(args.workspace).resolve())
     print(f"Running {args.name} against {args.target}")

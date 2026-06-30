@@ -7,7 +7,7 @@ Phase flow:
 
 Checkpointing:
   - Default: InMemorySaver (ephemeral, per-run)
-  - Production: PostgresSaver via SHANNON_PG_CONNECTION_STRING env var
+  - Production: PostgresSaver via ADA_PG_CONNECTION_STRING env var
     (durable, enables crash recovery and resume)
 """
 
@@ -33,19 +33,19 @@ logger = logging.getLogger(__name__)
 
 # ── Checkpointer Factory ──────────────────────────────────────────────
 # PostgresSaver is optional — falls back to InMemorySaver when
-# no SHANNON_PG_CONNECTION_STRING env var is set.
+# no ADA_PG_CONNECTION_STRING env var is set.
 
 def create_checkpointer() -> Any:
     """Create a checkpointer based on environment configuration.
 
-    When SHANNON_PG_CONNECTION_STRING is set, returns a PostgresSaver
+    When ADA_PG_CONNECTION_STRING is set, returns a PostgresSaver
     that connects to the specified PostgreSQL database. Otherwise returns
     an InMemorySaver for ephemeral per-run state.
 
     The PostgresSaver is used as a context manager — callers must
     enter/exit or use 'with' to manage the connection lifecycle.
     """
-    conn_string = _os.environ.get("SHANNON_PG_CONNECTION_STRING")
+    conn_string = _os.environ.get("ADA_PG_CONNECTION_STRING")
     if not conn_string:
         return InMemorySaver()
 
@@ -68,10 +68,10 @@ def create_checkpointer() -> Any:
             pass  # setup() may fail if tables already exist — that's OK
         return saver
     except ImportError:
-        _os.environ.get("SHANNON_PG_CONNECTION_STRING")  # suppress unused warning
+        _os.environ.get("ADA_PG_CONNECTION_STRING")  # suppress unused warning
         import warnings as _w
         _w.warn(
-            "SHANNON_PG_CONNECTION_STRING set but PostgresSaver not installed. "
+            "ADA_PG_CONNECTION_STRING set but PostgresSaver not installed. "
             "Install: pip install langgraph-checkpoint-postgres psycopg-binary",
             RuntimeWarning,
             stacklevel=2,
@@ -80,7 +80,7 @@ def create_checkpointer() -> Any:
     except Exception:
         import warnings as _w
         _w.warn(
-            "Failed to connect to PostgreSQL with SHANNON_PG_CONNECTION_STRING. "
+            "Failed to connect to PostgreSQL with ADA_PG_CONNECTION_STRING. "
             "Falling back to InMemorySaver.",
             RuntimeWarning,
             stacklevel=2,

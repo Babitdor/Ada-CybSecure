@@ -282,7 +282,7 @@ async def test_checkpointer():
     from langgraph.checkpoint.memory import InMemorySaver
 
     # Default (no env var) → InMemorySaver
-    old = os.environ.pop("SHANNON_PG_CONNECTION_STRING", None)
+    old = os.environ.pop("ADA_PG_CONNECTION_STRING", None)
     saver = create_checkpointer()
     assert isinstance(saver, InMemorySaver), f"Expected InMemorySaver, got {type(saver)}"
     # Verify it's callable (has .put method)
@@ -291,7 +291,7 @@ async def test_checkpointer():
 
     # Restore env var if it existed
     if old is not None:
-        os.environ["SHANNON_PG_CONNECTION_STRING"] = old
+        os.environ["ADA_PG_CONNECTION_STRING"] = old
 
     print("  ✅ Checkpointer (InMemorySaver fallback)")
 

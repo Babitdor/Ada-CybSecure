@@ -51,7 +51,7 @@ class NVDClient:
         - Without API key: 5 requests per 30-second window
         - With API key:   50 requests per 30-second window
 
-    Set the ``SHANNON_NVD_API_KEY`` environment variable for higher rate limits.
+    Set the ``ADA_NVD_API_KEY`` environment variable for higher rate limits.
     Register for a key at https://nvd.nist.gov/developers/request-an-api-key.
 
     Example::
@@ -69,7 +69,7 @@ class NVDClient:
     _RATE_DELAY_WITHOUT_KEY = 6.0  # ~5 req / 30s
 
     def __init__(self, api_key: str | None = None) -> None:
-        self._api_key = api_key or os.environ.get("SHANNON_NVD_API_KEY")
+        self._api_key = api_key or os.environ.get("ADA_NVD_API_KEY")
         self._rate_delay = (
             self._RATE_DELAY_WITH_KEY if self._api_key else self._RATE_DELAY_WITHOUT_KEY
         )

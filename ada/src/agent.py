@@ -1,4 +1,4 @@
-"""Agent factory — creates Deep Agents for Shannon's pentest pipeline.
+"""Agent factory — creates Deep Agents for Ada's pentest pipeline.
 
 Uses create_deep_agent() with:
 - Per-agent system prompts (loaded from prompt templates)
@@ -104,55 +104,38 @@ def _get_playwright_session(agent_name: AgentName) -> str:
         return "agent1"
 
 
-def _resolve_model(model_tier: str | None) -> str | object:
-    """Resolve model tier to a model string or ChatModel instance.
+def _resolve_model(model_tier: str | None) -> object:
+    """Resolve a model tier to a ChatOllama instance.
 
-    Supports:
-      - anthropic:claude-*  → string for init_chat_model (default)
-      - ollama:model_name   → ChatOllama instance with configurable base URL
+    Ada is configured to use Ollama exclusively — there is no Anthropic or
+    other cloud-provider fallback. ``model_tier`` is accepted for call-site
+    compatibility (large/small) but Ada currently uses a single configured
+    model for every tier; tier-specific Ollama models are a future refinement.
 
     Environment variables:
-      ANTHROPIC_MODEL       Override the Anthropic model name
-      SHANNON_LLM_BASE_URL  Base URL for Ollama API (default: http://localhost:11434)
-      SHANNON_LLM_API_KEY   Optional API key for cloud Ollama endpoints
+      ADA_LLM_MODEL      Ollama model name (default: deepseek-v4-flash:cloud)
+      ADA_LLM_BASE_URL   Base URL for the Ollama API (default: http://localhost:11434)
+      ADA_LLM_API_KEY    Optional API key for cloud Ollama endpoints (e.g. ollama.com)
     """
     import os as _os
 
-    # Check environment override for model name
-    env_override = _os.environ.get("ANTHROPIC_MODEL")
-    if env_override:
-        if env_override.startswith("ollama:"):
-            model_name = env_override.removeprefix("ollama:")
-            return _build_ollama_model(model_name)
-        return f"anthropic:{env_override}"
-
-    # Check if Ollama is the default provider
-    provider = _os.environ.get("SHANNON_LLM_PROVIDER")
-    if provider == "ollama":
-        default_ollama = _os.environ.get("SHANNON_LLM_MODEL", "deepseek-v4-flash:cloud")
-        return _build_ollama_model(default_ollama)
-
-    if model_tier == "large":
-        return "anthropic:claude-sonnet-4-5-20250929"
-    elif model_tier == "small":
-        return "anthropic:claude-haiku-3-5-20241022"
-
-    return "anthropic:claude-sonnet-4-5-20250929"
+    model_name = _os.environ.get("ADA_LLM_MODEL", "deepseek-v4-flash:cloud")
+    return _build_ollama_model(model_name)
 
 
 def _build_ollama_model(model_name: str) -> object:
     """Build a ChatOllama instance with configurable base URL and API key.
 
-    For Ollama Cloud, set SHANNON_LLM_BASE_URL=https://ollama.com and
-    SHANNON_LLM_API_KEY to an ollama.com key. ChatOllama has no api_key
+    For Ollama Cloud, set ADA_LLM_BASE_URL=https://ollama.com and
+    ADA_LLM_API_KEY to an ollama.com key. ChatOllama has no api_key
     field, so the key is forwarded to the underlying httpx client as a
     Bearer Authorization header. For a local daemon, leave the key unset.
     """
     import os as _os
     from langchain_ollama import ChatOllama
 
-    base_url = _os.environ.get("SHANNON_LLM_BASE_URL", "http://localhost:11434")
-    api_key = _os.environ.get("SHANNON_LLM_API_KEY")
+    base_url = _os.environ.get("ADA_LLM_BASE_URL", "http://localhost:11434")
+    api_key = _os.environ.get("ADA_LLM_API_KEY")
 
     kwargs: dict = {
         "model": model_name,
