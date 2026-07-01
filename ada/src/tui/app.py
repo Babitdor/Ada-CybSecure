@@ -16,13 +16,15 @@ from the engagement attack graph. Slash commands manage engagements.
 from __future__ import annotations
 
 import asyncio
+import json
 
 from langgraph.checkpoint.memory import InMemorySaver
 from textual import work
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Input, RichLog, Static
+from textual.widgets import Button, DataTable, Footer, Header, Input, Markdown, Static
 
 from ada.src.engagement import EngagementManager
 from ada.src.operator import create_operator, resume_operator, stream_operator
@@ -48,20 +50,110 @@ Then just type, e.g.:  Analyze scanme.nmap.org
 
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
+_ROLE_LABEL = {"user": "You", "assistant": "Ada"}
+
+
+class ChatMessage(Vertical):
+    """One transcript entry: a role label plus its content.
+
+    User input renders as plain text (``markup=False``) — arbitrary typed
+    text must never be parsed as Rich markup. Assistant replies render
+    through Textual's ``Markdown`` widget so the model's prose, lists, and
+    code blocks actually format instead of dumping raw streamed text.
+    System/status lines (the old ``_say()`` use case) keep Rich markup,
+    matching every existing ``[color]...[/color]``-style call site.
+    """
+
+    DEFAULT_CSS = """
+    ChatMessage { height: auto; margin: 0 0 1 0; }
+    ChatMessage > .role { text-style: bold; }
+    ChatMessage.-user > .role { color: $accent; }
+    ChatMessage.-assistant > .role { color: $success; }
+    ChatMessage Markdown { background: transparent; margin: 0; padding: 0; }
+    """
+
+    def __init__(self, role: str, text: str = "") -> None:
+        super().__init__(classes=f"-{role}")
+        self.role = role
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        if self.role in ("user", "assistant"):
+            yield Static(_ROLE_LABEL[self.role], classes="role")
+        if self.role == "user":
+            yield Static(self._text, markup=False)
+        elif self.role == "assistant":
+            yield Markdown(self._text, id="body")
+        else:  # system / status line
+            yield Static(self._text, markup=True)
+
+    def append(self, chunk: str) -> None:
+        """Append streamed text and re-render (assistant messages only)."""
+        self._text += chunk
+        if self.role == "assistant":
+            self.query_one("#body", Markdown).update(self._text)
+
+
+class ToolEntry(Static):
+    """A single tool invocation in the Tasks pane: name + args + status icon."""
+
+    _ICONS = {"running": ("▶", "yellow"), "done": ("✓", "green"), "error": ("✗", "red")}
+
+    def __init__(self, tool: str, input_text: str = "") -> None:
+        super().__init__(markup=True)
+        self.tool = tool
+        self.input_text = input_text
+        self.status = "running"
+        self._redraw()
+
+    def _redraw(self) -> None:
+        # Named _redraw, not _render — Widget._render() is Textual's own
+        # internal layout/measurement hook; shadowing it crashes the
+        # compositor (it expects a Visual back, not our None).
+        icon, color = self._ICONS[self.status]
+        suffix = f" [dim]{self.input_text}[/dim]" if self.input_text else ""
+        self.update(f"[{color}]{icon} {self.tool}[/{color}]{suffix}")
+
+    def mark_done(self) -> None:
+        self.status = "done"
+        self._redraw()
+
+    def mark_error(self) -> None:
+        self.status = "error"
+        self._redraw()
+
 
 class ApprovalModal(ModalScreen[list[dict]]):
-    """Blocking approve/reject prompt for a pending HITL interrupt.
+    """Permission-prompt for a pending HITL interrupt.
+
+    Styled like a coding-assistant tool-approval card (title bar, args as a
+    syntax-highlighted code block, single-keypress y/n decisions) rather than
+    a plain message box — mouse buttons still work for the same decision.
 
     v1: approve-all / reject-all per interrupt batch — no in-modal arg editing.
     """
 
-    CSS = """
+    BINDINGS = [
+        Binding("y", "approve", "Approve", show=True),
+        Binding("enter", "approve", "Approve", show=False),
+        Binding("n", "reject", "Reject", show=True),
+        Binding("escape", "reject", "Reject", show=False),
+    ]
+
+    DEFAULT_CSS = """
     ApprovalModal { align: center middle; }
     #approval-box {
-        width: 70%; max-width: 90; border: thick $warning; padding: 1 2;
-        background: $surface;
+        width: 84%; max-width: 100; height: auto; max-height: 80%;
+        border: round $warning; background: $surface;
     }
-    #approval-buttons { dock: bottom; height: 3; padding-top: 1; }
+    #approval-title {
+        width: 100%; background: $warning; color: $text;
+        text-style: bold; padding: 0 1;
+    }
+    #approval-body { height: auto; max-height: 22; padding: 1 2; }
+    #approval-body Markdown { background: transparent; margin-bottom: 1; }
+    #approval-buttons { dock: bottom; height: 3; padding: 0 2 1 0; align: right middle; }
+    #approval-buttons Button { margin-left: 1; min-width: 16; }
     """
 
     def __init__(self, request: dict) -> None:
@@ -69,19 +161,42 @@ class ApprovalModal(ModalScreen[list[dict]]):
         self.request = request  # HITLRequest: {"action_requests": [...], "review_configs": [...]}
 
     def compose(self) -> ComposeResult:
-        lines = ["[b $warning]Approval required[/b $warning]"]
-        for ar in self.request.get("action_requests", []):
-            args = str(ar.get("args", ""))[:200]
-            lines.append(f"\n[b]{ar.get('name', '?')}[/b]\n  {ar.get('description', '')}\n  args: {args}")
         with Vertical(id="approval-box"):
-            yield Static("\n".join(lines))
+            yield Static("⚠  Approval required — intrusive tool call", id="approval-title")
+            with VerticalScroll(id="approval-body"):
+                for ar in self.request.get("action_requests", []):
+                    yield Markdown(self._render_action(ar))
             with Horizontal(id="approval-buttons"):
-                yield Button("Approve", id="approve", variant="success")
-                yield Button("Reject", id="reject", variant="error")
+                yield Button("✗ Reject (n)", id="reject", variant="error")
+                yield Button("✓ Approve (y)", id="approve", variant="success")
+        yield Footer()
+
+    @staticmethod
+    def _render_action(ar: dict) -> str:
+        name = ar.get("name", "?")
+        desc = ar.get("description", "")
+        args_json = json.dumps(ar.get("args", {}), indent=2, default=str)
+        body = f"**{name}**"
+        if desc:
+            body += f"\n\n{desc}"
+        body += f"\n\n```json\n{args_json}\n```"
+        return body
+
+    def on_mount(self) -> None:
+        self.query_one("#approve", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        self._decide(approved=event.button.id == "approve")
+
+    def action_approve(self) -> None:
+        self._decide(approved=True)
+
+    def action_reject(self) -> None:
+        self._decide(approved=False)
+
+    def _decide(self, *, approved: bool) -> None:
         n = len(self.request.get("action_requests", [])) or 1
-        decision = "approve" if event.button.id == "approve" else "reject"
+        decision = "approve" if approved else "reject"
         self.dismiss([{"type": decision} for _ in range(n)])
 
 
@@ -116,12 +231,12 @@ class SentinelApp(App):
         yield Header(show_clock=True)
         with Horizontal():
             with Vertical(id="left"):
-                yield RichLog(id="transcript", wrap=True, markup=True, highlight=True)
+                yield VerticalScroll(id="transcript")
                 yield Input(placeholder="Type a goal or /help …", id="prompt")
             with Vertical(id="right"):
                 with Vertical(classes="pane"):
                     yield Static("Tasks", classes="panetitle")
-                    yield RichLog(id="tasks", wrap=True, markup=True)
+                    yield VerticalScroll(id="tasks")
                 with Vertical(classes="pane"):
                     yield Static("Assets", classes="panetitle")
                     yield DataTable(id="assets")
@@ -153,7 +268,7 @@ class SentinelApp(App):
         elif self.engagement is None:
             self._say("[yellow]Open an engagement first: /new <name> <scope> or /open <name>[/yellow]")
         else:
-            self._say(f"[b cyan]> {text}[/b cyan]")
+            self._say_user(text)
             self._run_turn(text)
 
     def _slash(self, text: str) -> None:
@@ -329,17 +444,40 @@ class SentinelApp(App):
         into the resumed stream. The recursive call already refreshes the
         panes, so this level returns without doing it twice.
         """
-        tasks = self.query_one("#tasks", RichLog)
+        transcript = self.query_one("#transcript", VerticalScroll)
+        tasks = self.query_one("#tasks", VerticalScroll)
+        assistant_msg: ChatMessage | None = None
+        pending_tool: ToolEntry | None = None
         try:
             async for ev in stream:
                 kind = ev.get("kind")
                 if kind == "token":
-                    self.query_one("#transcript", RichLog).write(ev["text"], expand=False)
+                    if assistant_msg is None:
+                        # Construct with the first chunk already in place — an empty
+                        # Markdown widget crashes Textual's layout pass (zero blocks
+                        # means no renderable "visual" to measure a content height for).
+                        assistant_msg = ChatMessage("assistant", ev["text"])
+                        await transcript.mount(assistant_msg)
+                    else:
+                        assistant_msg.append(ev["text"])
+                    transcript.scroll_end(animate=False)
                 elif kind == "tool_start":
-                    tasks.write(f"[yellow]▶ {ev['tool']}[/yellow] {str(ev.get('input',''))[:60]}")
+                    pending_tool = ToolEntry(ev["tool"], str(ev.get("input", ""))[:80])
+                    await tasks.mount(pending_tool)
+                    tasks.scroll_end(animate=False)
                 elif kind == "tool_end":
-                    tasks.write(f"[green]✓ {ev['tool']}[/green]")
+                    if pending_tool is not None:
+                        pending_tool.mark_done()
+                        pending_tool = None
+                    else:
+                        done = ToolEntry(ev.get("tool", "?"))
+                        done.mark_done()
+                        await tasks.mount(done)
+                    tasks.scroll_end(animate=False)
                 elif kind == "error":
+                    if pending_tool is not None:
+                        pending_tool.mark_error()
+                        pending_tool = None
                     self._say(f"[red]error: {ev['error']}[/red]")
                 elif kind == "approval_required":
                     decisions = await self.push_screen_wait(ApprovalModal(ev["request"]))
@@ -349,7 +487,7 @@ class SentinelApp(App):
                         await self._drive_generic(resume_fn(decisions), resume_fn)
                     return
                 elif kind == "message":
-                    pass
+                    assistant_msg = None  # any further tokens start a fresh bubble
         finally:
             self._refresh_panes()
 
@@ -422,7 +560,7 @@ class SentinelApp(App):
         """
         from ada.src.pipeline import resume_pipeline
 
-        tasks = self.query_one("#tasks", RichLog)
+        tasks = self.query_one("#tasks", VerticalScroll)
         try:
             async for chunk in gen:
                 if not isinstance(chunk, dict):
@@ -431,7 +569,8 @@ class SentinelApp(App):
                     if not isinstance(partial, dict):
                         continue
                     if partial.get("current_phase"):
-                        tasks.write(f"[cyan]phase: {partial['current_phase']}[/cyan] ({node})")
+                        await tasks.mount(Static(f"[cyan]phase: {partial['current_phase']}[/cyan] ({node})"))
+                        tasks.scroll_end(animate=False)
                     if partial.get("error"):
                         self._say(f"[red]pipeline error: {partial['error']}[/red]")
                     if partial.get("interrupted") and partial.get("interrupt_request"):
@@ -475,7 +614,17 @@ class SentinelApp(App):
         self.sub_title = sub
 
     def _say(self, text: str) -> None:
-        self.query_one("#transcript", RichLog).write(text)
+        """Mount a system/status line (Rich-markup text) into the transcript."""
+        self._mount_chat(ChatMessage("system", text))
+
+    def _say_user(self, text: str) -> None:
+        """Mount the user's own chat message (plain text, no markup parsing)."""
+        self._mount_chat(ChatMessage("user", text))
+
+    def _mount_chat(self, message: "ChatMessage") -> None:
+        transcript = self.query_one("#transcript", VerticalScroll)
+        transcript.mount(message)
+        transcript.scroll_end(animate=False)
 
 
 def main() -> int:
