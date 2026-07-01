@@ -54,14 +54,27 @@ RUN go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7 && \
 # ── pip / pipx tools ──────────────────────────────────────────────────
 # schemathesis (API fuzzing), prowler (cloud), bloodhound-python (AD),
 # volatility3 (provides `vol`).
+#
+# `kalilinux/kali-rolling:latest` is an unpinned rolling base — its system
+# Python drifts over time (currently 3.13). prowler 4.5.0 only supports
+# Python <3.13; bumped to 5.31.1, the oldest version pip resolves against
+# Python 3.13 here. If this base image's Python version moves again, these
+# pins may need re-checking the same way.
 RUN pipx install schemathesis==4.13.0 && \
-    pipx install prowler==4.5.0 && \
+    pipx install prowler==5.31.1 && \
     pipx install bloodhound==1.7.2 && \
     pipx install volatility3==2.7.0
 
 # ── trivy (container/IaC scanner) ─────────────────────────────────────
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-        | sh -s -- -b /usr/local/bin v0.55.2
+# v0.55.2 is an orphaned tag — the GitHub Release for it 404s (no assets),
+# so install.sh's own tag-check passes but the actual binary download
+# fails right after, silently, with exit 1. Download the release tarball
+# directly instead of piping install.sh through sh: it's a pinned, verifiable
+# URL, and a failure here is a real curl error instead of an opaque exit code.
+RUN curl -sfL -o /tmp/trivy.tar.gz \
+        https://github.com/aquasecurity/trivy/releases/download/v0.72.0/trivy_0.72.0_Linux-64bit.tar.gz && \
+    tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy && \
+    rm /tmp/trivy.tar.gz
 
 # ── docker-bench-security (script) ────────────────────────────────────
 RUN git clone --depth 1 https://github.com/docker/docker-bench-security.git /opt/docker-bench-security && \
