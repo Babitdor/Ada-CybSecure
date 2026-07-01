@@ -17,16 +17,21 @@ ENV DEBIAN_FRONTEND=noninteractive \
     GOPATH=/opt/go \
     PATH=/opt/go/bin:/usr/local/go/bin:/root/.local/bin:/usr/local/bin:$PATH \
     PIPX_HOME=/opt/pipx \
-    PIPX_BIN_DIR=/usr/local/bin
+    PIPX_BIN_DIR=/usr/local/bin \
+    CGO_ENABLED=1
 
 # ── apt-packaged tools ────────────────────────────────────────────────
 # Covers: nmap, masscan, sqlmap, ffuf, gobuster, amass, whatweb, nikto,
 # yara, exiftool, dnstwist, dnsutils, tshark, sleuthkit(fls), crackmapexec,
 # recon-ng, theharvester, dalfox, commix, exploitdb(searchsploit), seclists,
 # plus golang + pipx + git for the rest.
+# gcc + libpcap-dev: required by naabu's cgo `gopacket/pcap` binding below —
+# without them `go install naabu` fails outright, and because it's chained
+# with `&&` after nuclei/subfinder, EVERY tool after it in that RUN (dnsx,
+# httpx, katana, tlsx, gau, dalfox) silently never got installed either.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git unzip jq \
-        golang-go python3 python3-pip pipx \
+        golang-go python3 python3-pip pipx gcc libpcap-dev \
         proxychains4 \
         nmap masscan sqlmap ffuf gobuster amass whatweb nikto \
         yara libimage-exiftool-perl dnstwist dnsutils \
