@@ -83,10 +83,13 @@ RUN git clone --depth 1 https://github.com/docker/docker-bench-security.git /opt
     chmod +x /usr/local/bin/docker-bench-security
 
 # Non-root runtime user (matches ADA_TOOLBOX_USER default 1000:1000).
-RUN useradd -m -u 1000 -s /bin/bash operator && \
-    mkdir -p /work && chown operator:operator /work
+# Named "ada", not "operator" — "operator" is a reserved standard Debian/Kali
+# system group (ships in base-passwd), so `useradd`'s default same-named
+# primary-group creation collides with it (exit code 9: "group already exists").
+RUN useradd -m -u 1000 -s /bin/bash ada && \
+    mkdir -p /work && chown ada:ada /work
 WORKDIR /work
-USER operator
+USER ada
 
 # No ENTRYPOINT: the container is invoked as `docker run ada-toolbox <tool> <args>`,
 # so the tool command passed by ContainerExecutionBackend runs directly.

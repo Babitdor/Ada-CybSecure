@@ -22,7 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pipx install flare-capa==7.4.0 || pip install --no-cache-dir --break-system-packages flare-capa
 
 # Non-root runtime user (matches ADA_TOOLBOX_USER default 1000:1000).
-RUN useradd -m -u 1000 -s /bin/bash operator && \
-    mkdir -p /work && chown operator:operator /work
+# Named "ada", not "operator" — "operator" is a reserved standard Debian
+# system group (ships in base-passwd), so `useradd`'s default same-named
+# primary-group creation collides with it (exit code 9: "group already exists").
+RUN useradd -m -u 1000 -s /bin/bash ada && \
+    mkdir -p /work && chown ada:ada /work
 WORKDIR /work
-USER operator
+USER ada
