@@ -199,7 +199,8 @@ async def test_executor_run_with_fake_backend():
     from ada.src.tools.tool_registry import SecurityTool
 
     class FakeBackend:
-        async def run(self, command, *, cwd, timeout, network=None, env=None, image=None):
+        async def run(self, command, *, cwd, timeout, network=None, env=None, image=None,
+                       needs_raw_socket=False):
             # Emulate nmap writing its -oX output file.
             if "-oX" in command:
                 out = command[command.index("-oX") + 1]

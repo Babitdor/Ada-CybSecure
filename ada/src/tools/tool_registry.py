@@ -59,6 +59,10 @@ class SecurityTool:
         sandbox: Run air-gapped (``--network none``) — exploit validation /
             malware detonation that must never reach the network.
         requires_tor: Always route this tool through the verified Tor sidecar.
+        needs_raw_socket: Needs CAP_NET_RAW/CAP_NET_ADMIN (SYN scans, packet
+            crafting). The container backend runs these as root with only
+            those two capabilities granted back, instead of the default
+            non-root user — see ContainerExecutionBackend.RAW_SOCKET_CAPS.
     """
 
     name: str
@@ -68,6 +72,7 @@ class SecurityTool:
     commands: dict[str, ToolCommand] = field(default_factory=dict)
     sandbox: bool = False
     requires_tor: bool = False
+    needs_raw_socket: bool = False
 
     @property
     def is_available(self) -> bool:
@@ -219,6 +224,7 @@ class ToolRegistry:
                     output_format="xml",
                 ),
             },
+            needs_raw_socket=True,
         ))
 
         # ── Nuclei ───────────────────────────────────────────────────
@@ -310,6 +316,7 @@ class ToolRegistry:
                     output_format="json",
                 ),
             },
+            needs_raw_socket=True,
         ))
 
         # ── Amass ────────────────────────────────────────────────────
@@ -402,6 +409,7 @@ class ToolRegistry:
                     output_format="json",
                 ),
             },
+            needs_raw_socket=True,
         ))
 
         # ── dnsx ──────────────────────────────────────────────────────

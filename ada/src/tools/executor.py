@@ -126,6 +126,7 @@ class ExecutionBackend(Protocol):
         network: str | None = None,
         env: dict[str, str] | None = None,
         image: str | None = None,
+        needs_raw_socket: bool = False,
     ) -> tuple[int, str, str]:
         ...
 
@@ -144,10 +145,12 @@ class HostExecutionBackend:
         network: str | None = None,
         env: dict[str, str] | None = None,
         image: str | None = None,
+        needs_raw_socket: bool = False,
     ) -> tuple[int, str, str]:
-        # Host execution can't enforce a docker network or a sandbox image;
-        # ``network``/``image`` are honored only by the container backend.
-        # Proxy env (Tor) is still forwarded.
+        # Host execution can't enforce a docker network, a sandbox image, or
+        # elevated capabilities; ``network``/``image``/``needs_raw_socket``
+        # are honored only by the container backend. Proxy env (Tor) is
+        # still forwarded.
         if network == "none":
             logger.warning("Host backend cannot air-gap; sandbox isolation needs the container backend")
         return await _exec(command, cwd=cwd, timeout=timeout, env=env)
@@ -228,6 +231,20 @@ class ContainerExecutionBackend:
             return arg
         return str(PurePosixPath(self.MOUNT) / PurePosixPath(*rel.parts))
 
+    # Tools that need raw-socket access (nmap SYN/OS-detect scans, masscan,
+    # naabu's SYN mode) traditionally get CAP_NET_RAW via `setcap` on the
+    # binary so they can run as the non-root sandbox user. That mechanism
+    # doesn't work on this Docker Desktop / WSL2 host: exec-ing a binary with
+    # a file capability xattr set is refused with EPERM — confirmed even for
+    # UID 0 with zero --cap-drop/--security-opt restrictions, so it's the
+    # capability xattr itself being rejected by WSL2's kernel/storage layer,
+    # not a docker flag or permission problem. Netbox images strip the setcap
+    # bit at build time (see toolbox.Dockerfile) for exactly this reason, and
+    # these tools instead run as root with only NET_RAW/NET_ADMIN granted
+    # back — still `--cap-drop ALL` first, so root's *effective* capability
+    # set is exactly those two, not "all of root."
+    RAW_SOCKET_CAPS = ["NET_RAW", "NET_ADMIN"]
+
     def build_docker_argv(
         self,
         command: list[str],
@@ -236,6 +253,7 @@ class ContainerExecutionBackend:
         network: str | None = None,
         env: dict[str, str] | None = None,
         image: str | None = None,
+        needs_raw_socket: bool = False,
     ) -> list[str]:
         """Build the full ``docker run`` argv that wraps *command*.
 
@@ -243,6 +261,8 @@ class ContainerExecutionBackend:
         an air-gapped sandbox run, or the Tor network name to route via the
         ``tor-proxy`` sidecar. ``env`` injects per-run variables (e.g. the Tor
         ``SOCKS_PROXY``/``HTTP_PROXY`` the toolbox's proxychains reads).
+        ``needs_raw_socket`` runs the tool as root with only NET_RAW/NET_ADMIN
+        added back, instead of the default non-root user — see RAW_SOCKET_CAPS.
         """
         host_ws = str(Path(cwd).resolve())
         translated = [self._translate(tok, host_ws) for tok in command]
@@ -251,14 +271,21 @@ class ContainerExecutionBackend:
         env_args: list[str] = []
         for key, value in (env or {}).items():
             env_args += ["-e", f"{key}={value}"]
+        cap_add_args: list[str] = []
+        user = self.user
+        if needs_raw_socket:
+            user = "0:0"
+            for cap in self.RAW_SOCKET_CAPS:
+                cap_add_args += ["--cap-add", cap]
         argv = [
             self.docker_bin, "run", "--rm",
             "-v", f"{mount_source}:{self.MOUNT}",
             "-w", self.MOUNT,
             "--network", net,
             "--cap-drop", "ALL",
+            *cap_add_args,
             "--security-opt", "no-new-privileges",
-            "-u", self.user,
+            "-u", user,
             "--memory", self.memory,
             "--cpus", self.cpus,
             "--pids-limit", str(self.pids),
@@ -277,8 +304,11 @@ class ContainerExecutionBackend:
         network: str | None = None,
         env: dict[str, str] | None = None,
         image: str | None = None,
+        needs_raw_socket: bool = False,
     ) -> tuple[int, str, str]:
-        docker_argv = self.build_docker_argv(command, cwd, network=network, env=env, image=image)
+        docker_argv = self.build_docker_argv(
+            command, cwd, network=network, env=env, image=image, needs_raw_socket=needs_raw_socket,
+        )
         logger.info("container run: %s", " ".join(docker_argv))
         return await _exec(docker_argv, cwd=None, timeout=timeout)
 
@@ -524,6 +554,7 @@ class ToolExecutor:
             exit_code, stdout, stderr = await self.backend.run(
                 argv, cwd=self.workspace, timeout=self.timeout,
                 network=network, env=env, image=image,
+                needs_raw_socket=tool.needs_raw_socket,
             )
         except asyncio.TimeoutError:
             return ExecuteResult(

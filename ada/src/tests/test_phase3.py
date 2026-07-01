@@ -92,7 +92,8 @@ async def test_executor_skips_host_check_for_container():
         def __init__(self):
             self.ran = None
 
-        async def run(self, command, *, cwd, timeout, network=None, env=None, image=None):
+        async def run(self, command, *, cwd, timeout, network=None, env=None, image=None,
+                       needs_raw_socket=False):
             self.ran = command
             return (0, "container stdout", "")
 

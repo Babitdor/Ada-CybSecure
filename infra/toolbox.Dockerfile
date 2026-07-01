@@ -4,6 +4,10 @@
 #   docker run --rm --network ada-egress --cap-drop ALL -u 1000:1000 \
 #       -v <workspace>:/work -w /work ada-toolbox:latest <tool> <args...>
 #
+# Tools flagged needs_raw_socket=True in tool_registry.py (nmap, masscan,
+# naabu) instead run as `-u 0:0 --cap-add NET_RAW --cap-add NET_ADMIN` — see
+# the setcap note below for why.
+#
 # Kali is used as the base because it packages the broad offensive toolset the
 # registry exposes; ProjectDiscovery tools are added via `go install` (pinned)
 # and a few others via pipx. Build:  docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
@@ -39,6 +43,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         crackmapexec recon-ng theharvester commix \
         exploitdb seclists \
     && rm -rf /var/lib/apt/lists/*
+
+# nmap's package postinst grants raw-socket access via `setcap` (so it can
+# run as non-root) instead of setuid-root. That mechanism is broken on
+# Docker Desktop / WSL2 hosts: exec-ing a binary with a file-capability
+# xattr set is refused with EPERM — reproduced even as UID 0 with zero
+# --cap-drop/--security-opt restrictions, so it's the capability xattr
+# itself being rejected by WSL2's kernel/storage layer, not a docker-flag or
+# permission problem. Strip it here; ContainerExecutionBackend instead runs
+# nmap (and masscan/naabu, which never had a setcap bit to begin with) as
+# root with only NET_RAW/NET_ADMIN granted back via --cap-add.
+RUN setcap -r /usr/lib/nmap/nmap
 
 # Tor routing config — the executor prepends `proxychains4 -q -f` to Tor-routed
 # tool commands so any CLI tool tunnels through the tor-proxy sidecar (DNS too).
