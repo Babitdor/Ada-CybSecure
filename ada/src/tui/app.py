@@ -26,9 +26,17 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Markdown, Static
 
+from ada.src.dotenv import load_dotenv
 from ada.src.engagement import EngagementManager
 from ada.src.operator import create_operator, resume_operator, stream_operator
 from ada.src.tools.scope import Scope
+
+# The Rust `ada` CLI launches the TUI as `python -m ada.src.tui.app` directly
+# (bypassing ada.src.main entirely) — .env must be loaded here too, or
+# ADA_EXECUTION_BACKEND / ADA_LLM_* silently never reach os.environ and every
+# setting quietly falls back to its default (e.g. the host backend instead of
+# the container one, with no error — tools just fail as "not on PATH").
+load_dotenv()
 
 _HELP = """[b]Commands[/b]
   /new <name> [scope…]   create/open an engagement (scope = domains or CIDRs)

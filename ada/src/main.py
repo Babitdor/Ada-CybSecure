@@ -24,29 +24,12 @@ import time
 from pathlib import Path
 
 from ada.src.config.parser import distribute_config, parse_config
+from ada.src.dotenv import load_dotenv
 from ada.src.pipeline import run_pipeline
 from ada.src.services.git_manager import deliverables_dir, is_git_repository
 from ada.src.types.audit import SessionMetadata
 
-
-def _load_dotenv(path: str = ".env") -> None:
-    """Load KEY=VALUE pairs from a .env file into os.environ."""
-    p = Path(path)
-    if not p.exists():
-        return
-    with open(p) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, val = line.partition("=")
-            key = key.strip()
-            val = val.strip().strip("\"'")
-            if key and key not in os.environ:
-                os.environ[key] = val
-
-
-_load_dotenv()
+load_dotenv()
 
 
 def parse_cli_args() -> argparse.Namespace:
