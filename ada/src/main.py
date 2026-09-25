@@ -27,7 +27,7 @@ from ada.src.config.parser import distribute_config, parse_config
 from ada.src.dotenv import load_dotenv
 from ada.src.pipeline import run_pipeline
 from ada.src.services.git_manager import deliverables_dir, is_git_repository
-from ada.src.types.audit import SessionMetadata
+from ada.src.types import SessionMetadata
 
 load_dotenv()
 

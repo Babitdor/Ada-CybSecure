@@ -2,9 +2,7 @@
 
 Mirrors apps/worker/src/tools/toolRegistry.ts
 
-Provides tool discovery, availability checking, categorised access, and
-target-aware tool selection via the integrated :class:`DecisionEngine`.
-
+Provides tool discovery, availability checking, and categorised access.
 Agents query the registry to decide which tools they can invoke for a
 given phase of the penetration test.
 """
@@ -13,8 +11,6 @@ from dataclasses import dataclass, field
 import logging
 import shutil
 from typing import Any
-
-from ada.src.tools.decision_engine import DecisionEngine, TargetProfile
 
 logger = logging.getLogger(__name__)
 
@@ -93,10 +89,9 @@ class ToolRegistry:
         nmap = registry.get("nmap")
     """
 
-    def __init__(self, *, load_plugins: bool = True, decision_engine: DecisionEngine | None = None) -> None:
+    def __init__(self, *, load_plugins: bool = True) -> None:
         self._tools: dict[str, SecurityTool] = {}
         self.plugins: list[str] = []
-        self._decision_engine = decision_engine or DecisionEngine()
         self._register_defaults()
         if load_plugins:
             self._load_plugins()
@@ -109,47 +104,6 @@ class ToolRegistry:
             self.plugins = load_plugins(self)
         except Exception as exc:  # never let plugin discovery break startup
             logger.warning("Plugin discovery failed: %s", exc)
-
-    # ── Decision-engine integration ────────────────────────────────────
-
-    def analyze_target(self, target: str) -> TargetProfile:
-        """Analyse *target* and return a :class:`TargetProfile`.
-
-        Delegates to the internal :class:`DecisionEngine`.
-        """
-        return self._decision_engine.analyze_target(target)
-
-    def suggest_tools(
-        self,
-        target: str,
-        objective: str = "comprehensive",
-    ) -> list[str]:
-        """Suggest optimal tools for *target* given an *objective*.
-
-        Analyses the target, then returns a ranked list of tool names
-        best suited to the target type and objective.
-
-        Objectives:
-            ``"quick"``         — top 3 most effective tools.
-            ``"comprehensive"`` — all tools with effectiveness > 0.7.
-            ``"stealth"``       — passive / low-noise tools only.
-        """
-        profile = self._decision_engine.analyze_target(target)
-        return self._decision_engine.select_optimal_tools(profile, objective=objective)
-
-    def get_optimized_params(
-        self,
-        tool: str,
-        target: str,
-        **context: Any,
-    ) -> dict[str, Any]:
-        """Return optimised parameters for *tool* against *target*.
-
-        Extra keyword arguments (``stealth=True``, ``aggressive=True``, etc.)
-        are forwarded to the decision engine's parameter optimizer.
-        """
-        profile = self._decision_engine.analyze_target(target)
-        return self._decision_engine.optimize_parameters(tool, profile, context=context)
 
     # ------------------------------------------------------------------
     # Public API

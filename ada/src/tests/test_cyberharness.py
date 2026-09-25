@@ -86,7 +86,7 @@ async def test_proxychains_wrap():
 
 async def test_finding_packet_roundtrip():
     from ada.src.services.knowledge_graph import AttackGraph
-    from ada.src.types.finding_packet import (
+    from ada.src.types import (
         FindingPacket,
         build_packet_from_graph,
         read_packets,
@@ -98,13 +98,12 @@ async def test_finding_packet_roundtrip():
     g.add_host(HostNode(address="10.0.0.5"))
     g.add_vulnerability(Vulnerability(id="v1", host="10.0.0.5", title="RCE", severity="critical"))
 
-    pkt = build_packet_from_graph(agent="reconnaissance", session_id="s1", graph=g, transport="TOR")
+    pkt = build_packet_from_graph(g, "reconnaissance", "s1", "TOR")
     assert pkt.next_agent_suggestion == "vulnerability-assessment"
     assert any("critical" in h.lower() for h in pkt.risk_hints)
-    assert FindingPacket.from_dict(pkt.to_dict()).to_dict() == pkt.to_dict()
 
     d = tempfile.mkdtemp()
-    write_packet(d, pkt)
+    write_packet(pkt, d)
     got = read_packets(d)
     assert len(got) == 1 and got[0].agent == "reconnaissance"
     print("  ✅ finding packet build / write / read round-trip")

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ada.src.types.errors import ErrorCode, PentestError
+from ada.src.types import DELIVERABLE_NOT_FOUND, PentestError
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ async def assemble_final_report(
                 "filesystem",
                 False,
                 {"deliverable_file": filename, "source_dir": source_dir},
-                ErrorCode.DELIVERABLE_NOT_FOUND,
+                DELIVERABLE_NOT_FOUND,
             )
         else:
             if logger:
@@ -141,7 +141,7 @@ def render_pdf(markdown_text: str, out_path: str | Path) -> Path:
     except ImportError as exc:  # pragma: no cover - optional dependency
         raise PentestError(
             "PDF rendering needs the 'pdf' extra: pip install 'ada-operator[pdf]'",
-            "filesystem", False, {}, ErrorCode.DELIVERABLE_NOT_FOUND,
+            "filesystem", False, {}, DELIVERABLE_NOT_FOUND,
         ) from exc
 
     # Minimal HTML wrapper; <pre> keeps the Markdown readable without a full
@@ -165,7 +165,7 @@ def generate_report(
     Writes into ``<engagement>/reports/`` and returns the file path. ``fmt`` is
     one of ``md`` / ``csv`` / ``pdf`` (pdf needs the optional extra).
     """
-    from ada.src.types.finding_packet import read_packets
+    from ada.src.types import read_packets
 
     graph = engagement.load_graph()
     packets = read_packets(engagement.graph_dir)

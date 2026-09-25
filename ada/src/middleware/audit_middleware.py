@@ -8,7 +8,7 @@ from pathlib import Path
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
 
-from ada.src.types.audit import AgentEndResult, SessionMetadata
+from ada.src.types import AgentEndResult, SessionMetadata
 
 
 class AuditMiddleware(AgentMiddleware):

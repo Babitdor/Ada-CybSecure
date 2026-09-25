@@ -26,7 +26,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Protocol
 
-from ada.src.tools.error_recovery import ErrorRecovery, RecoveryAction
 from ada.src.tools.tool_registry import SecurityTool, ToolRegistry
 
 if TYPE_CHECKING:
@@ -42,7 +41,6 @@ __all__ = [
     "ToolExecutor",
     "ToolExecutionError",
     "default_backend",
-    "ErrorRecovery",
 ]
 
 # Map a ToolCommand.output_format to a file extension for the {output} file.
@@ -351,19 +349,13 @@ class ToolExecutor:
         timeout: int = _DEFAULT_TIMEOUT_S,
         scope: "Scope | None" = None,
         tor: bool = False,
-        error_recovery: ErrorRecovery | None = None,
     ) -> None:
         self.workspace = workspace
         self.registry = registry or ToolRegistry()
         self.backend = backend or default_backend()
         self.timeout = timeout
         self.scope = scope
-        # Engagement-wide Tor mode. Per-tool routing also kicks in for .onion
-        # targets and for tools flagged ``requires_tor`` in the registry.
         self.tor = tor
-        # Optional error recovery engine. When set, ``run_with_recovery()``
-        # can classify errors and apply retry/alternative strategies.
-        self.error_recovery = error_recovery
 
     def _routing(
         self, tool: "SecurityTool", target: str
@@ -586,135 +578,3 @@ class ToolExecutor:
             duration_ms=int((time.time() - start) * 1000),
         )
 
-    async def run_with_recovery(
-        self,
-        tool_name: str,
-        target: str,
-        *,
-        command_name: str | None = None,
-        extra: dict[str, str] | None = None,
-        max_attempts: int = 3,
-    ) -> ExecuteResult:
-        """Run a tool with automatic error recovery.
-
-        Wraps :meth:`run` with error classification, retry with exponential
-        backoff, parameter adjustment, and alternative-tool fallback.
-
-        Requires ``self.error_recovery`` to be set (passed to ``__init__``).
-        If no error recovery engine is configured, delegates directly to
-        :meth:`run`.
-
-        Args:
-            tool_name: Name of the tool to run.
-            target: The target to run against.
-            command_name: Specific command variant (default: first registered).
-            extra: Extra template placeholders (wordlist, rules, etc.).
-            max_attempts: Maximum total attempts across all strategies.
-
-        Returns:
-            The first successful :class:`ExecuteResult`, or the last failure
-            result if all strategies are exhausted.
-        """
-        if self.error_recovery is None:
-            return await self.run(
-                tool_name, target, command_name=command_name, extra=extra
-            )
-
-        last_result = await self.run(
-            tool_name, target, command_name=command_name, extra=extra
-        )
-        if last_result.ok:
-            return last_result
-
-        attempt = 1
-        used_tools: set[str] = {tool_name}
-        current_tool = tool_name
-
-        while attempt < max_attempts:
-            stderr_text = (last_result.stderr or "") + (last_result.stdout or "")
-            error_type = self.error_recovery.classify_error(
-                stderr_text, last_result.exit_code
-            )
-            plan = self.error_recovery.get_recovery_plan(error_type)
-
-            if not plan:
-                break
-
-            strategy = plan[0]
-            logger.info(
-                "Recovery for %s (attempt %d/%d): %s (error=%s)",
-                current_tool, attempt, max_attempts,
-                strategy.action.value, error_type.value,
-            )
-
-            if strategy.action == RecoveryAction.ABORT_OPERATION:
-                break
-
-            if strategy.action == RecoveryAction.RETRY_WITH_BACKOFF:
-                delay = strategy.parameters.get("initial_delay", 5)
-                max_delay = strategy.parameters.get("max_delay", 60)
-                for _ in range(strategy.max_attempts):
-                    if attempt >= max_attempts:
-                        break
-                    await asyncio.sleep(delay)
-                    attempt += 1
-                    last_result = await self.run(
-                        current_tool, target, command_name=command_name, extra=extra
-                    )
-                    if last_result.ok:
-                        return last_result
-                    delay = min(delay * strategy.backoff_multiplier, max_delay)
-
-            elif strategy.action == RecoveryAction.RETRY_WITH_REDUCED_SCOPE:
-                if attempt >= max_attempts:
-                    break
-                attempt += 1
-                # Re-run with a shorter timeout.
-                saved = self.timeout
-                self.timeout = max(self.timeout // 2, 30)
-                try:
-                    last_result = await self.run(
-                        current_tool, target, command_name=command_name, extra=extra
-                    )
-                    if last_result.ok:
-                        return last_result
-                finally:
-                    self.timeout = saved
-
-            elif strategy.action == RecoveryAction.SWITCH_TO_ALTERNATIVE_TOOL:
-                alt = self.error_recovery.suggest_alternative(current_tool)
-                if alt is None or alt in used_tools:
-                    break
-                used_tools.add(alt)
-                current_tool = alt
-                attempt += 1
-                last_result = await self.run(
-                    alt, target, command_name=command_name, extra=extra
-                )
-                if last_result.ok:
-                    return last_result
-
-            elif strategy.action == RecoveryAction.ADJUST_PARAMETERS:
-                if attempt >= max_attempts:
-                    break
-                attempt += 1
-                adjusted = self.error_recovery.adjust_parameters(
-                    current_tool, error_type, extra or {}
-                )
-                last_result = await self.run(
-                    current_tool, target,
-                    command_name=command_name, extra=adjusted,
-                )
-                if last_result.ok:
-                    return last_result
-
-            else:
-                # ESCALATE_TO_HUMAN, GRACEFUL_DEGRADATION — stop recovery.
-                break
-
-        # All strategies exhausted — return the last failure.
-        last_result.error = (
-            f"{last_result.error or ''} [recovery exhausted after "
-            f"{attempt} attempt(s), tried tools: {', '.join(sorted(used_tools))}]"
-        ).strip()
-        return last_result

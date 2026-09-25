@@ -24,7 +24,7 @@ from ada.src.backends import create_shannon_backend
 from ada.src.middleware import AuditMiddleware
 from ada.src.services.prompt_manager import load_prompt
 from ada.src.tools.agent_tools import build_tools
-from ada.src.types.audit import SessionMetadata
+from ada.src.types import SessionMetadata
 
 logger = logging.getLogger(__name__)
 

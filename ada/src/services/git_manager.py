@@ -39,7 +39,7 @@ async def _run_git(repo_path: str, *args: str) -> tuple[str, str]:
         ),
     )
     if result.returncode != 0:
-        from ada.src.types.errors import PentestError
+        from ada.src.types import PentestError
         raise PentestError(
             f"Git command failed: {' '.join(cmd)}: {result.stderr.strip()}",
             "filesystem",

@@ -630,7 +630,7 @@ def _make_read_finding_packets(workspace: str, _scope: "Scope | None" = None) ->
         discovered — hosts, vulnerabilities, risk hints, and suggested next steps
         — so you don't re-run tools to gather known information.
         """
-        from ada.src.types.finding_packet import read_packets
+        from ada.src.types import read_packets
 
         packets = read_packets(str(deliverables_dir(workspace)))
         if not packets:

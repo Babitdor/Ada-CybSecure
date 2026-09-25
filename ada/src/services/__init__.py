@@ -1,7 +1,5 @@
 """Services module exports."""
 
-from .attack_chain import AttackChain, AttackChainGenerator, AttackStep
-from .exploit_generator import ExploitGenerator
 from .git_manager import (
     GitSemaphore,
     commit_git_success,
@@ -29,8 +27,4 @@ __all__ = [
     "validate_queue_safe",
     "assemble_final_report",
     "inject_model_into_report",
-    "AttackChain",
-    "AttackChainGenerator",
-    "AttackStep",
-    "ExploitGenerator",
 ]

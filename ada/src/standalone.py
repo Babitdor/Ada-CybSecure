@@ -27,7 +27,7 @@ from ada.src.backends import create_shannon_backend
 from ada.src.middleware import AuditMiddleware, ValidationMiddleware
 from ada.src.services.prompt_manager import load_prompt
 from ada.src.tools.agent_tools import build_tools
-from ada.src.types.audit import SessionMetadata
+from ada.src.types import SessionMetadata
 from ada.src.types.standalone_agents import get_standalone_agent
 
 __all__ = [
@@ -211,7 +211,7 @@ async def run_standalone_agent(
     try:
         from ada.src.services.git_manager import deliverables_dir as _graph_dir
         from ada.src.services.knowledge_graph import AttackGraph
-        from ada.src.types.finding_packet import build_packet_from_graph, write_packet
+        from ada.src.types import build_packet_from_graph, write_packet
 
         graph_dir = str(_graph_dir(workspace))
         graph = AttackGraph.load_from_workspace(graph_dir)

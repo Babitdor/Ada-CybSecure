@@ -6,17 +6,20 @@ from pathlib import Path
 
 import yaml
 
-from ada.src.types.config import (
+from ada.src.types import (
     Authentication,
+    CONFIG_NOT_FOUND,
+    CONFIG_PARSE_ERROR,
+    CONFIG_VALIDATION_FAILED,
     Config,
     Credentials,
     DistributedConfig,
+    PentestError,
     PipelineConfig,
     Rule,
     Rules,
     SuccessCondition,
 )
-from ada.src.types.errors import ErrorCode, PentestError
 
 # Paths — schema lives in <repo root>/worker/configs/
 _CONFIGS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "worker" / "configs"
@@ -39,7 +42,7 @@ def _load_schema() -> dict:
             "config",
             False,
             {"schema_path": str(schema_path)},
-            ErrorCode.CONFIG_NOT_FOUND,
+            CONFIG_NOT_FOUND,
         )
     with open(schema_path) as f:
         return json.load(f)
@@ -66,7 +69,7 @@ def _sanitize_input(value: str) -> str:
                 "config",
                 False,
                 {"value": value},
-                ErrorCode.CONFIG_VALIDATION_FAILED,
+                CONFIG_VALIDATION_FAILED,
             )
     return value
 
@@ -81,7 +84,7 @@ def parse_config_yaml(config_yaml: str) -> Config:
             "config",
             False,
             {"original_error": str(e)},
-            ErrorCode.CONFIG_PARSE_ERROR,
+            CONFIG_PARSE_ERROR,
         ) from e
 
     if not isinstance(data, dict):
@@ -90,7 +93,7 @@ def parse_config_yaml(config_yaml: str) -> Config:
             "config",
             False,
             {},
-            ErrorCode.CONFIG_PARSE_ERROR,
+            CONFIG_PARSE_ERROR,
         )
 
     # Validate against schema
@@ -101,7 +104,7 @@ def parse_config_yaml(config_yaml: str) -> Config:
             "config",
             False,
             {"errors": errors},
-            ErrorCode.CONFIG_VALIDATION_FAILED,
+            CONFIG_VALIDATION_FAILED,
         )
 
     return _dict_to_config(data)
@@ -116,7 +119,7 @@ async def parse_config(config_path: str) -> Config:
             "config",
             False,
             {"config_path": config_path},
-            ErrorCode.CONFIG_NOT_FOUND,
+            CONFIG_NOT_FOUND,
         )
 
     content = await _read_file_async(path)

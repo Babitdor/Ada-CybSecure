@@ -6,8 +6,8 @@ Mirrors apps/worker/src/services/prompt-manager.ts
 import re
 from pathlib import Path
 
-from ada.src.types.config import DistributedConfig
-from ada.src.types.errors import PentestError
+from ada.src.types import DistributedConfig
+from ada.src.types import PentestError
 
 # Default prompts directory — ada/src/prompts (this file lives in ada/src/services/)
 _DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"

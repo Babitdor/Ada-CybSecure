@@ -14,8 +14,7 @@ from ada.src.backends import create_shannon_backend
 from ada.src.middleware import AuditMiddleware, BillingMiddleware, GitMiddleware, ValidationMiddleware
 from ada.src.services.prompt_manager import load_prompt
 from ada.src.types.agents import AGENTS, AgentName, PhaseName
-from ada.src.types.audit import SessionMetadata
-from ada.src.types.config import DistributedConfig
+from ada.src.types import DistributedConfig, SessionMetadata
 
 
 async def create_agent(
@@ -265,3 +264,4 @@ async def create_phase_orchestrator(
     )
 
     return orchestrator
+

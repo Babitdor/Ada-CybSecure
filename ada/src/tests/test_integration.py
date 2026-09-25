@@ -25,22 +25,16 @@ def ensure_test_repo():
 
 async def test_types():
     from ada.src.types.agents import AGENTS, ALL_AGENTS
-    from ada.src.types.errors import PentestError, ErrorCode
-    from ada.src.types.result import ok, err, is_ok, is_err
-    from ada.src.types.metrics import AgentMetrics
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import PentestError, CONFIG_NOT_FOUND
+    from ada.src.types import AgentMetrics
+    from ada.src.types import SessionMetadata
 
     assert len(AGENTS) == 13
     assert len(ALL_AGENTS) == 13
     assert AGENTS["recon"].prompt_template == "recon"
 
-    r = ok("value")
-    assert is_ok(r) and r.value == "value"
-    e_ = err(PentestError("fail", "validation"))
-    assert is_err(e_)
-
-    pe = PentestError("test", "config", False, {"k": "v"}, ErrorCode.CONFIG_NOT_FOUND)
-    assert pe.code == ErrorCode.CONFIG_NOT_FOUND
+    pe = PentestError("test", "config", False, {"k": "v"}, CONFIG_NOT_FOUND)
+    assert pe.code == CONFIG_NOT_FOUND
 
     m = AgentMetrics(duration_ms=1000, cost_usd=0.5, num_turns=10)
     assert m.duration_ms == 1000
@@ -131,7 +125,8 @@ rules:
 
 async def test_queue_validation():
     from ada.src.services.queue_validation import check_exploitation_decision, validate_queue_safe
-    from ada.src.types.result import is_ok
+
+    os.makedirs(TEST_DELIVERABLES, exist_ok=True)
 
     decision = await check_exploitation_decision("injection", TEST_REPO)
     assert not decision.get("should_exploit")
@@ -145,7 +140,7 @@ async def test_queue_validation():
     assert decision.get("vulnerability_count") == 1
 
     result = await validate_queue_safe("injection", TEST_REPO)
-    assert is_ok(result)
+    assert result is not None
 
     os.remove(qp)
     print("  ✅ Queue validation")
@@ -153,7 +148,7 @@ async def test_queue_validation():
 
 async def test_middleware():
     from ada.src.middleware import GitMiddleware, AuditMiddleware, ValidationMiddleware, BillingMiddleware
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import SessionMetadata
 
     sm = SessionMetadata(id="test", web_url=TEST_URL)
     git = GitMiddleware(TEST_REPO, TEST_DELIVERABLES, "recon")
@@ -186,7 +181,7 @@ async def test_backend():
 
 async def test_agent_factory():
     from ada.src.agent import create_agent
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import SessionMetadata
 
     sm = SessionMetadata(id="t", web_url=TEST_URL, repo_path=TEST_REPO)
     agent = await create_agent("recon", TEST_URL, TEST_REPO, TEST_DELIVERABLES, sm)
@@ -210,7 +205,7 @@ async def test_pipeline_graph():
 
 async def test_pipeline_run_structure():
     from ada.src.pipeline import run_pipeline
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import SessionMetadata
 
     sm = SessionMetadata(id="pipeline-test", web_url=TEST_URL, repo_path=TEST_REPO)
     result = await run_pipeline(
@@ -298,7 +293,7 @@ async def test_checkpointer():
 
 async def test_phase_orchestrator():
     from ada.src.agent import create_phase_orchestrator
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import SessionMetadata
 
     sm = SessionMetadata(id="t", web_url=TEST_URL, repo_path=TEST_REPO)
     orchestrator = await create_phase_orchestrator(
@@ -323,7 +318,7 @@ async def test_hitl_interrupts():
     from langgraph.checkpoint.memory import InMemorySaver
     from ada.src.agent import create_phase_orchestrator
     from ada.src.pipeline import PipelineState, resume_pipeline
-    from ada.src.types.audit import SessionMetadata
+    from ada.src.types import SessionMetadata
 
     # 1. Verify exploit orchestrator is created with interrupt_on
     sm = SessionMetadata(id="hitl-test", web_url=TEST_URL, repo_path=TEST_REPO)

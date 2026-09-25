@@ -21,12 +21,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.store.memory import InMemoryStore
 
 from ada.src.agent import create_agent, create_phase_orchestrator
-from ada.src.services.attack_chain import AttackChainGenerator
 from ada.src.services.queue_validation import check_exploitation_decision
 from ada.src.types.agents import AGENTS, AgentName
-from ada.src.types.audit import SessionMetadata
-from ada.src.types.config import DistributedConfig
-from ada.src.types.metrics import AgentMetrics
+from ada.src.types import AgentMetrics, DistributedConfig, SessionMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -269,21 +266,9 @@ def build_pipeline_graph(
     async def exploit_phase(state: PipelineState) -> PipelineState:
         state["current_phase"] = "exploitation"
 
-        # Generate attack chain for context.
-        try:
-            web_url = state.get("web_url", "")
-            if web_url:
-                generator = AttackChainGenerator()
-                chain = generator.generate_chain(web_url, objective="comprehensive")
-                state["attack_chain"] = chain.to_dict()
-                logger.info(
-                    "Generated attack chain: %d steps, %.0f%% success probability, ~%ds estimated",
-                    chain.hops,
-                    chain.success_probability * 100,
-                    chain.estimated_time,
-                )
-        except Exception as exc:
-            logger.debug("Attack chain generation failed: %s", exc)
+        # ponytail: attack chain was a 3-class abstraction used only for a log line.
+        # Removed. Add back if pipeline routing ever depends on it.
+        state["attack_chain"] = None
 
         # Exploit operations require HITL approval
         interrupt_on: dict[str, bool] = {
