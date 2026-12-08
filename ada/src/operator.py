@@ -1,4 +1,4 @@
-"""The ADA Operator — the conversational orchestrator behind the TUI.
+"""The Nova-Secure operator — the conversational orchestrator behind the TUI.
 
 A single deepagents agent that the operator talks to in natural language. It
 plans, asks for approval, runs the sandboxed tools, reasons over the engagement

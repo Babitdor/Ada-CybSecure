@@ -33,6 +33,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # without them `go install naabu` fails outright, and because it's chained
 # with `&&` after nuclei/subfinder, EVERY tool after it in that RUN (dnsx,
 # httpx, katana, tlsx, gau, dalfox) silently never got installed either.
+# http.kali.org redirects each download to a geo-picked mirror, and an
+# unreachable one fails the whole install (exit 100). kali.download is Kali's
+# official CDN; the grep fails the build loudly if the sources file moves.
+RUN sed -i 's|http://http.kali.org|http://kali.download|g' \
+        $(grep -rl 'http.kali.org' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null) \
+    && grep -rq 'kali.download' /etc/apt/sources.list /etc/apt/sources.list.d \
+    && printf 'Acquire::Retries "5";\n' > /etc/apt/apt.conf.d/80-retries
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git unzip jq \
         golang-go python3 python3-pip pipx gcc libpcap-dev \
@@ -75,15 +83,14 @@ RUN go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7 && \
 # schemathesis (API fuzzing), prowler (cloud), bloodhound-python (AD),
 # volatility3 (provides `vol`).
 #
-# `kalilinux/kali-rolling:latest` is an unpinned rolling base — its system
-# Python drifts over time (currently 3.13). prowler 4.5.0 only supports
-# Python <3.13; bumped to 5.31.1, the oldest version pip resolves against
-# Python 3.13 here. If this base image's Python version moves again, these
-# pins may need re-checking the same way.
-RUN pipx install schemathesis==4.13.0 && \
-    pipx install prowler==5.31.1 && \
-    pipx install bloodhound==1.7.2 && \
-    pipx install volatility3==2.7.0
+# `kalilinux/kali-rolling:latest` is an unpinned rolling base and its system
+# Python keeps moving (3.13 → 3.14 broke prowler, which requires <3.14). So
+# these tools don't use it: pipx fetches a standalone CPython 3.12 once and
+# builds every venv on it, making the pins below independent of Kali's Python.
+RUN pipx install --python 3.12 --fetch-missing-python schemathesis==4.13.0 && \
+    pipx install --python 3.12 --fetch-missing-python prowler==5.31.1 && \
+    pipx install --python 3.12 --fetch-missing-python bloodhound==1.7.2 && \
+    pipx install --python 3.12 --fetch-missing-python volatility3==2.7.0
 
 # ── trivy (container/IaC scanner) ─────────────────────────────────────
 # v0.55.2 is an orphaned tag — the GitHub Release for it 404s (no assets),

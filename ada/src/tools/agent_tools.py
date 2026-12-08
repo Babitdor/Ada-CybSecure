@@ -168,6 +168,110 @@ def _make_run_security_tool(
     )
 
 
+def _make_run_security_tool_streaming(
+    workspace: str, scope: "Scope | None" = None, *, tor: bool = False
+) -> StructuredTool:
+    """Streaming variant of ``run_security_tool`` — publishes live output.
+
+    Uses :meth:`ToolExecutor.run_streaming` and emits ``tool_output`` custom
+    events (via ``dispatch_custom_event``) so the TUI can render
+    stdout/stderr incrementally in the chat transcript while the subprocess
+    runs. Falls back to the buffered ``run()`` path when the execution
+    backend doesn't support streaming (e.g. container).
+    """
+    from ada.src.services.git_manager import deliverables_dir
+
+    async def run_security_tool_streaming(tool: str, target: str, command: str = "") -> str:
+        """Run a registered security tool against a target and record findings.
+
+        (Same contract as ``run_security_tool`` — streams stdout/stderr
+        into the chat transcript while the tool runs.)
+        """
+        from ada.src.tools.executor import ToolExecutor
+        from ada.src.tools.parsing import parse
+
+        executor = ToolExecutor(workspace, scope=scope, tor=tor)
+
+        if executor.is_streamable:
+            result = await _run_streaming_inner(executor, tool, target, command, workspace)
+        else:
+            result = await executor.run(tool, target, command_name=command or None)
+
+        if result.error:
+            _audit_tool_invocation(workspace, {
+                "tool": tool, "target": target, "status": "error",
+                "error": result.error, "exit_code": result.exit_code,
+            })
+            return ToolResult(status="error", summary=f"{tool} did not run", error=result.error).render()
+
+        findings = await parse(result, target)
+        added: dict[str, int] = {}
+        if findings.total:
+            try:
+                from ada.src.services.knowledge_graph import AttackGraph, ingest_findings
+
+                deliverables = str(deliverables_dir(workspace))
+                graph = AttackGraph.load_from_workspace(deliverables)
+                added = ingest_findings(graph, findings)
+                graph.save_to_workspace(deliverables)
+            except Exception as exc:
+                logger.warning("Failed to persist findings from %s: %s", tool, exc)
+
+        status = "ok" if findings.total else "empty"
+        summary_bits = [f"{tool} finished (exit {result.exit_code}, {result.duration_ms}ms)"]
+        if findings.total:
+            summary_bits.append(_summarize_findings(findings))
+        else:
+            summary_bits.append("no structured findings parsed")
+
+        _audit_tool_invocation(workspace, {
+            "tool": tool, "target": target, "status": status,
+            "command": result.command_str, "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms, "findings_added": added,
+            "raw_output": result.output_file, "streamed": executor.is_streamable,
+        })
+        return ToolResult(
+            status=status,
+            summary="; ".join(summary_bits),
+            findings_added=added,
+            raw_output_path=result.output_file,
+        ).render()
+
+    return StructuredTool.from_function(
+        coroutine=run_security_tool_streaming,
+        name="run_security_tool",
+        description=run_security_tool_streaming.__doc__,
+    )
+
+
+async def _run_streaming_inner(
+    executor: "ToolExecutor", tool: str, target: str, command: str, workspace: str
+) -> "ExecuteResult":
+    """Drive ``executor.run_streaming``, emitting ``tool_output`` events.
+
+    ``run_streaming`` yields ``("out"|"err", line)`` for each live line and a
+    terminal ``("end", json)`` whose payload is an :class:`ExecuteResult` as
+    JSON. Lines are forwarded as custom events so the transcript renders them
+    while the subprocess is still running.
+    """
+    import json
+
+    from langchain_core.callbacks import dispatch_custom_event
+
+    from ada.src.tools.executor import ExecuteResult
+
+    async for kind, value in executor.run_streaming(tool, target, command_name=command or None):
+        if kind in ("out", "err"):
+            if value:
+                dispatch_custom_event(
+                    "tool_output", {"tool": tool, "stream": kind, "text": value}
+                )
+        elif kind == "end":
+            return ExecuteResult(**json.loads(value))
+    # Should never reach here — run_streaming always yields "end" or raises.
+    return ExecuteResult(tool=tool, command=[], exit_code=-1, error="stream ended without result")
+
+
 def _summarize_findings(findings: Any) -> str:
     bits = []
     if findings.hosts:
@@ -677,7 +781,7 @@ def _make_query_attack_graph(workspace: str, _scope: "Scope | None" = None) -> S
 # ── registry ──────────────────────────────────────────────────────────
 
 TOOL_FACTORIES: dict[str, Callable[..., StructuredTool]] = {
-    "run_security_tool": _make_run_security_tool,
+    "run_security_tool": _make_run_security_tool_streaming,
     "import_scan": _make_import_scan,
     "cve_lookup": _make_cve_lookup,
     "mitre_lookup": _make_mitre_lookup,
@@ -714,7 +818,7 @@ def build_tools(
             logger.warning("Unknown agent tool %r — skipping", name)
             continue
         if name == "run_security_tool":
-            tools.append(_make_run_security_tool(workspace, scope, tor=tor))
+            tools.append(_make_run_security_tool_streaming(workspace, scope, tor=tor))
         else:
             tools.append(factory(workspace, scope))
     return tools

@@ -1,1 +1,1 @@
-"""ADA — AI Security Operator."""
+"""Nova-Secure — AI security operator."""

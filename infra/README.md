@@ -11,7 +11,7 @@ workspace-only writes, egress allowlist, ephemeral sandboxes).
 | Image | File | Purpose |
 |---|---|---|
 | `ada-toolbox:latest` | `infra/toolbox.Dockerfile` | Kali-based image with the full registry toolset (nmap, nuclei, ffuf, sqlmap, …). Large, multi-GB. |
-| `ada-app:latest` | `infra/app.Dockerfile` | Python agent runtime (`python -m ada.src.main`). Replaces the stale root `Dockerfile`. |
+| `ada-app:latest` | `infra/app.Dockerfile` | Python agent runtime + the Rust `nova-secure` TUI (default command). Replaces the stale root `Dockerfile`. |
 | `ada-binary-sandbox:latest` | `infra/binary-sandbox.Dockerfile` | Air-gapped (`--network none`) static/dynamic binary analysis: yara, radare2, capa, strace, ltrace. |
 | `ada-vuln-sandbox:latest` | `infra/vuln-sandbox.Dockerfile` | Air-gapped exploit validation (Metasploit). |
 | `ada-tor-browser:latest` | `infra/tor-browser.Dockerfile` | Firefox ESR + Playwright + noVNC (interactive dark-web browsing on `:6080`). |
@@ -67,8 +67,8 @@ docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
 docker build -f infra/app.Dockerfile     -t ada-app:latest .
 
 # 3. Run an agent (toolbox launched per scan via the mounted docker socket)
-ANTHROPIC_API_KEY=... docker compose -f infra/compose.yml run --rm app \
-  agent reconnaissance --target example.com --workspace /engagement
+docker compose -f infra/compose.yml run --rm ada \
+  python -m ada.src.main agent reconnaissance --target example.com --workspace /engagement
 ```
 
 Or run a single tool directly in the sandbox:

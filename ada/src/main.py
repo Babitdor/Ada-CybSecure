@@ -1,12 +1,12 @@
-"""Internal Python entry point behind the Ada agent runtime.
+"""Internal Python entry point behind the Nova-Secure agent runtime.
 
-The user-facing surface is the `ada` Rust CLI (crates/ada-cli), which only
-exposes `tui`/`setup`/`uninstall` — bare `ada` launches the TUI directly, and
-agent/tools/report/pipeline functionality lives as slash commands inside it
-(see ada/src/tui/app.py). This module's subcommand dispatch (`agent`,
+The user-facing surface is the `nova-secure` Rust CLI (crates/ada-cli), which only
+exposes `setup`/`uninstall` — bare `nova-secure` launches its ratatui TUI, which drives
+ada/src/bridge.py; agent/tools/report/pipeline functionality lives as slash
+commands there. This module's subcommand dispatch (`agent`,
 `tools`, `report`, pipeline-mode `--url`/`--repo`) is kept as an internal,
 undocumented interface for scripting and tests that want to drive the
-pipeline/agents without going through Textual.
+pipeline/agents without going through the TUI.
 
 Usage:
     python -m ada.src.main --url https://example.com --repo /path/to/repo
@@ -43,7 +43,7 @@ def parse_cli_args() -> argparse.Namespace:
     Mirrors apps/worker/src/temporal/worker.ts → parseCliArgs()
     """
     parser = argparse.ArgumentParser(
-        description="Ada - Autonomous white-box AI pentester",
+        description="Nova-Secure - Autonomous white-box AI pentester",
     )
 
     # Positional args (compatible with existing docker.ts dispatch)
@@ -126,13 +126,12 @@ async def run_async(args: argparse.Namespace) -> int:
         prompt_dir = str(Path(prompt_dir).resolve())
         print(f"Using prompt directory: {prompt_dir}")
 
-    # Ada uses Ollama exclusively — no API key is required for a local daemon.
-    # Cloud Ollama endpoints (e.g. ollama.com) take their key from ADA_LLM_API_KEY,
-    # not from this CLI flag; --api-key is kept for forward compatibility only.
+    # The provider's key comes from ADA_LLM_API_KEY (see ada.src.providers);
+    # --api-key is kept for forward compatibility only.
     api_key = args.api_key or os.environ.get("ADA_LLM_API_KEY")
 
     # Run the pipeline
-    print(f"Starting Ada pipeline for {url}")
+    print(f"Starting Nova-Secure pipeline for {url}")
     print(f"  Repo path: {repo_path}")
     print(f"  Deliverables: {deliverables_path}")
     print(f"  Workflow: {workflow_id}")
@@ -329,13 +328,12 @@ def run_report_command(argv: list[str]) -> int:
 
 _USAGE = """ada.src.main — internal Python entry point (scripting/tests only)
 
-The `ada` command (crates/ada-cli) is the user-facing CLI: bare `ada` launches
+The `nova-secure` command (crates/ada-cli) is the user-facing CLI: bare `nova-secure` launches
 the TUI; agent/tools/report/pipeline functionality lives as slash commands
 inside it (/agent, /tools, /report, /pipeline). This module's subcommands
-below are kept for scripts/tests that want to drive things without Textual.
+below are kept for scripts/tests that want to drive things without the TUI.
 
 Usage:
-  python -m ada.src.main tui                                Launch the TUI directly
   python -m ada.src.main agent --list                       List the specialist agents
   python -m ada.src.main agent <name> --target <t> [opts]   Run one agent against a target
   python -m ada.src.main tools doctor                       Report tool / intelligence / cache health
@@ -354,7 +352,7 @@ Common agent options:
 def main() -> int:
     """CLI entry point."""
     # Force UTF-8 output so glyphs (✓/✗, em dashes) don't crash on a cp1252
-    # console (default on Windows when launched via the `ada` script).
+    # console (default on Windows when launched via the `nova-secure` script).
     with contextlib.suppress(Exception):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
@@ -369,13 +367,6 @@ def main() -> int:
         return run_tools_command(argv[1:])
     if argv[0] == "report":
         return run_report_command(argv[1:])
-    if argv[0] == "tui":
-        try:
-            from ada.src.tui.app import main as tui_main
-        except ImportError as exc:
-            print(f"TUI dependencies missing ({exc}). Install with: pip install textual", file=sys.stderr)
-            return 1
-        return tui_main()
     args = parse_cli_args()
     return asyncio.run(run_async(args))
 

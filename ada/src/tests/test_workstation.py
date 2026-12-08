@@ -1,4 +1,4 @@
-"""Tests for Plan 3 — Sentinel workstation core (offline, no TUI/DB/LLM/network).
+"""Tests for Plan 3 — Nova-Secure workstation core (offline, no TUI/DB/LLM/network).
 
 - engagement create/open/scope round-trip
 - scan import (golden nmap XML) → graph nodes
@@ -114,7 +114,7 @@ async def main() -> int:
         ("memory disabled fallback", test_memory_disabled_fallback),
         ("memory sync (fakes)", test_memory_sync_with_fakes),
     ]
-    print(f"\n{'='*50}\n  Sentinel Workstation — Tests\n{'='*50}\n")
+    print(f"\n{'='*50}\n  Nova-Secure Workstation — Tests\n{'='*50}\n")
     passed = failed = 0
     for label, fn in tests:
         try:

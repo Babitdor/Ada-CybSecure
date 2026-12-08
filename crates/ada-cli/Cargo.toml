@@ -2,14 +2,15 @@
 name = "ada-cli"
 version = "0.1.0"
 edition = "2021"
-description = "ADA — AI Security Operator CLI (Rust frontend)"
+description = "Nova-Secure — AI security operator CLI (Rust frontend)"
 
 [[bin]]
-name = "ada"
+name = "nova-secure"
 path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
 dialoguer = "0.11"
+ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }

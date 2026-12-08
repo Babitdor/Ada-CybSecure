@@ -17,6 +17,7 @@ lives in :mod:`ada.src.tools.parsing`.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shlex
@@ -24,7 +25,7 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, AsyncIterator, Protocol
 
 from ada.src.tools.tool_registry import SecurityTool, ToolRegistry
 
@@ -65,6 +66,7 @@ class ExecuteResult:
     output_file: str | None = None  # path to the tool's structured output, if any
     duration_ms: int = 0
     error: str | None = None  # set when the run could not complete
+    streamed: bool = False  # True when stdout/stderr were tailed line-by-line
 
     @property
     def ok(self) -> bool:
@@ -78,10 +80,21 @@ class ExecuteResult:
 # ── Execution backends ────────────────────────────────────────────────
 
 
-async def _exec(
+async def _exec_iter(
     command: list[str], *, cwd: str | None, timeout: int, env: dict[str, str] | None = None
-) -> tuple[int, str, str]:
-    """Run an argv list as a subprocess and capture combined output."""
+) -> AsyncIterator[tuple[str | None, str]]:
+    """Run an argv list, yielding ``(stream, line)`` as output arrives.
+
+    Reading both pipes with concurrent ``readline()`` tasks (not
+    ``communicate()``) is what lets a long-running tool surface a live tail
+    instead of buffering everything until process exit. Each yield is one
+    decoded line including its trailing newline, with ``stream`` ``"out"`` or
+    ``"err"``. A single terminal ``(None, "<exit_code>")`` yield reports the
+    process return code and ends the iterator.
+
+    Raises ``asyncio.TimeoutError`` if the run exceeds *timeout* (the child is
+    killed first), matching the buffered ``_exec`` behaviour.
+    """
     if cwd:
         Path(cwd).mkdir(parents=True, exist_ok=True)
     full_env = {**os.environ, **env} if env else None
@@ -92,17 +105,115 @@ async def _exec(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+
+    assert proc.stdout is not None and proc.stderr is not None
+
+    async def _pump(stream: asyncio.StreamReader, name: str) -> AsyncIterator[tuple[str, str]]:
+        while True:
+            try:
+                line = await stream.readline()
+            except (OSError, ValueError):
+                # Windows can raise ConnectionResetError/BrokenPipeError when
+                # the child exits with data still in the pipe, and readline on
+                # an already-closed stream raises ValueError. Either way the
+                # stream is done: treat it as EOF rather than letting the
+                # exception kill the pump and silently truncate the output.
+                return
+            if not line:
+                return
+            yield name, line.decode("utf-8", errors="replace")
+
+    # Race one outstanding read per pipe; when one resolves, queue the next
+    # read on that same pipe and hand the finished line out. This task
+    # self-perpetuates until both pipes hit EOF, so it yields lines from both
+    # streams interleaved by arrival rather than one-then-the other.
+    async def _runner() -> None:
+        gen_out = _pump(proc.stdout, "out")
+        gen_err = _pump(proc.stderr, "err")
+        task_out: asyncio.Task | None = asyncio.create_task(gen_out.__anext__())
+        task_err: asyncio.Task | None = asyncio.create_task(gen_err.__anext__())
+        while task_out is not None or task_err is not None:
+            done, _ = await asyncio.wait(
+                [t for t in (task_out, task_err) if t is not None],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in done:
+                try:
+                    stream, line = task.result()
+                except StopAsyncIteration:
+                    if task is task_out:
+                        task_out = None
+                    else:
+                        task_err = None
+                    continue
+                await queue.put((stream, line))
+                gen = gen_out if stream == "out" else gen_err
+                if task is task_out:
+                    task_out = asyncio.create_task(gen.__anext__())
+                else:
+                    task_err = asyncio.create_task(gen.__anext__())
+
+    queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+    runner = asyncio.create_task(_runner())
+    timeout_task = asyncio.create_task(asyncio.sleep(timeout))
+    # One persistent getter, re-armed after each line. Creating a fresh
+    # ``queue.get()`` every iteration would leave the previous one pending,
+    # and those orphans would silently swallow the next lines.
+    get_task: asyncio.Task | None = asyncio.create_task(queue.get())
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
-    return (
-        proc.returncode if proc.returncode is not None else -1,
-        stdout_b.decode("utf-8", errors="replace"),
-        stderr_b.decode("utf-8", errors="replace"),
-    )
+        while True:
+            waiters = [t for t in (get_task, timeout_task, runner) if t is not None]
+            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            if timeout_task in done:
+                proc.kill()
+                await proc.wait()
+                raise asyncio.TimeoutError
+            if get_task is not None and get_task in done:
+                yield get_task.result()
+                get_task = None if runner.done() else asyncio.create_task(queue.get())
+            if runner in done:
+                # Both pipes hit EOF, so nothing more will be queued. Drain
+                # whatever is left (the runner may have outrun the getter).
+                if get_task is not None:
+                    get_task.cancel()
+                    await asyncio.gather(get_task, return_exceptions=True)
+                    get_task = None
+                while not queue.empty():
+                    yield queue.get_nowait()
+                # Surface a pipe-pump failure rather than reporting a
+                # truncated run as if it had completed cleanly.
+                runner.result()
+                break
+    finally:
+        timeout_task.cancel()
+        runner.cancel()
+        if get_task is not None:
+            get_task.cancel()
+        await asyncio.gather(
+            timeout_task, runner, *( [get_task] if get_task is not None else [] ),
+            return_exceptions=True,
+        )
+        if proc.returncode is None:
+            await proc.wait()
+
+    yield None, str(proc.returncode if proc.returncode is not None else -1)
+
+
+async def _exec(
+    command: list[str], *, cwd: str | None, timeout: int, env: dict[str, str] | None = None
+) -> tuple[int, str, str]:
+    """Run an argv list as a subprocess and capture combined output."""
+    out_parts: list[str] = []
+    err_parts: list[str] = []
+    exit_code = -1
+    async for stream, chunk in _exec_iter(command, cwd=cwd, timeout=timeout, env=env):
+        if stream is None:
+            exit_code = int(chunk)
+        elif stream == "out":
+            out_parts.append(chunk)
+        else:
+            err_parts.append(chunk)
+    return exit_code, "".join(out_parts), "".join(err_parts)
 
 
 class ExecutionBackend(Protocol):
@@ -357,6 +468,11 @@ class ToolExecutor:
         self.scope = scope
         self.tor = tor
 
+    @property
+    def is_streamable(self) -> bool:
+        """True when this executor's backend can emit live output lines."""
+        return isinstance(self.backend, HostExecutionBackend)
+
     def _routing(
         self, tool: "SecurityTool", target: str
     ) -> tuple[str | None, dict[str, str], bool, str | None]:
@@ -484,15 +600,16 @@ class ToolExecutor:
 
         return argv, output_file
 
-    async def run(
-        self,
-        tool_name: str,
-        target: str,
-        *,
-        command_name: str | None = None,
-        extra: dict[str, str] | None = None,
-    ) -> ExecuteResult:
-        """Build and execute a tool, returning a structured result."""
+    async def _preflight(
+        self, tool_name: str, target: str, *, command_name: str | None, extra: dict[str, str] | None
+    ) -> tuple[ExecuteResult | None, "SecurityTool | None", list[str], str | None, str | None, dict[str, str], str | None]:
+        """Scope/availability/command/routing checks shared by both run paths.
+
+        Returns ``(failure, tool, argv, output_file, network, env, image)``:
+        ``failure`` is a terminal :class:`ExecuteResult` when the run must be
+        refused, else ``None`` and the remaining values describe a run that is
+        cleared to execute.
+        """
         # Scope/authorization gate — refuse out-of-scope targets before running.
         if self.scope is not None and not self.scope.is_in_scope(target):
             return ExecuteResult(
@@ -500,29 +617,32 @@ class ToolExecutor:
                 error=(
                     f"Target {target!r} is OUT OF SCOPE for this engagement "
                     f"({self.scope.describe()}). Refusing to run {tool_name}."
-                ),
-            )
+                )
+            ), None, [], None, None, {}, None
 
         tool: SecurityTool | None = self.registry.get(tool_name)
         if tool is None:
             return ExecuteResult(
                 tool=tool_name, command=[], exit_code=-1,
                 error=f"Unknown tool {tool_name!r}",
-            )
+            ), None, [], None, None, {}, None
         # Host-PATH availability only matters for host execution; container
         # backends carry their own toolset.
         if getattr(self.backend, "checks_host_availability", True) and not tool.is_available:
             return ExecuteResult(
                 tool=tool_name, command=[], exit_code=-1,
                 error=f"Tool {tool_name!r} (binary {tool.binary!r}) is not installed on PATH.",
-            )
+            ), None, [], None, None, {}, None
 
         try:
             argv, output_file = self.build_command(
                 tool_name, target, command_name=command_name, extra=extra
             )
         except ToolExecutionError as exc:
-            return ExecuteResult(tool=tool_name, command=[], exit_code=-1, error=str(exc))
+            return (
+                ExecuteResult(tool=tool_name, command=[], exit_code=-1, error=str(exc)),
+                None, [], None, None, {}, None,
+            )
 
         # Decide network isolation / Tor routing / sandbox image for this run.
         network, env, needs_tor, image = self._routing(tool, target)
@@ -537,9 +657,27 @@ class ToolExecutor:
                 return ExecuteResult(
                     tool=tool_name, command=argv, exit_code=-1,
                     error=f"Tor anonymity NOT verified — refusing to run {tool_name}: {exc}",
-                )
+                ), None, [], None, None, {}, None
             # Transparently tunnel the CLI tool through Tor (DNS included).
             argv = self._tor_wrap(argv)
+
+        return None, tool, argv, output_file, network, env, image
+
+    async def run(
+        self,
+        tool_name: str,
+        target: str,
+        *,
+        command_name: str | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> ExecuteResult:
+        """Build and execute a tool, returning a structured result."""
+        failure, tool, argv, output_file, network, env, image = await self._preflight(
+            tool_name, target, command_name=command_name, extra=extra
+        )
+        if failure is not None:
+            return failure
+        assert tool is not None
 
         start = time.time()
         try:
@@ -577,4 +715,94 @@ class ToolExecutor:
             output_file=output_file,
             duration_ms=int((time.time() - start) * 1000),
         )
+
+    async def run_streaming(
+        self,
+        tool_name: str,
+        target: str,
+        *,
+        command_name: str | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> AsyncIterator[tuple[str, str]]:
+        """Like :meth:`run`, but yield ``(stream, chunk)`` as output arrives.
+
+        ``stream`` is ``"out"``/``"err"`` for a line of tool output, or
+        ``"end"`` for the terminal event whose ``chunk`` is a JSON object with
+        the same fields as :class:`ExecuteResult` (minus ``stdout``/``stderr``,
+        which the caller has already received line by line). A refusal or
+        failure yields a single ``("end", ...)`` carrying ``error``.
+
+        Only the host backend streams. The container backend's ``docker run``
+        argv has its output drained by ``docker run`` itself, so a live tail
+        would require a separate ``docker logs -f`` follow against a named
+        container; rather than fake liveness, that path runs buffered and
+        emits its output as one ``end`` event with ``streamed: false``.
+        """
+        failure, tool, argv, output_file, network, env, image = await self._preflight(
+            tool_name, target, command_name=command_name, extra=extra
+        )
+        if failure is not None:
+            yield "end", json.dumps({
+                "tool": failure.tool, "command": failure.command,
+                "exit_code": failure.exit_code, "error": failure.error,
+                "output_file": None, "duration_ms": failure.duration_ms,
+            })
+            return
+        assert tool is not None
+
+        start = time.time()
+        exit_code = -1
+        try:
+            if isinstance(self.backend, HostExecutionBackend):
+                async for stream, chunk in _exec_iter(
+                    argv, cwd=self.workspace, timeout=self.timeout, env=env or None
+                ):
+                    if stream is None:
+                        exit_code = int(chunk)
+                    else:
+                        yield stream, chunk
+            else:
+                # Buffered fallback (see docstring): no live lines available.
+                exit_code, out_text, err_text = await self.backend.run(
+                    argv, cwd=self.workspace, timeout=self.timeout,
+                    network=network, env=env, image=image,
+                    needs_raw_socket=tool.needs_raw_socket,
+                )
+                if out_text:
+                    yield "out", out_text
+                if err_text:
+                    yield "err", err_text
+        except asyncio.TimeoutError:
+            yield "end", json.dumps({
+                "tool": tool_name, "command": argv, "exit_code": -1,
+                "output_file": None, "duration_ms": int((time.time() - start) * 1000),
+                "error": f"Timed out after {self.timeout}s",
+            })
+            return
+        except FileNotFoundError:
+            yield "end", json.dumps({
+                "tool": tool_name, "command": argv, "exit_code": -1,
+                "output_file": None, "duration_ms": int((time.time() - start) * 1000),
+                "error": f"Binary {tool.binary!r} not found when executing.",
+            })
+            return
+        except Exception as exc:  # pragma: no cover - defensive
+            yield "end", json.dumps({
+                "tool": tool_name, "command": argv, "exit_code": -1,
+                "output_file": None, "duration_ms": int((time.time() - start) * 1000),
+                "error": str(exc),
+            })
+            return
+
+        if output_file and not Path(output_file).exists():
+            logger.debug("Tool %s produced no output file at %s", tool_name, output_file)
+
+        yield "end", json.dumps({
+            "tool": tool_name,
+            "command": argv,
+            "exit_code": exit_code,
+            "output_file": output_file,
+            "duration_ms": int((time.time() - start) * 1000),
+            "streamed": isinstance(self.backend, HostExecutionBackend),
+        })
 

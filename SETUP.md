@@ -1,18 +1,18 @@
-# ADA — Install & Setup
+# Nova-Secure — Install & Setup
 
-ADA is an AI security operator: specialist agents that run real security tools,
+Nova-Secure is an AI security operator: specialist agents that run real security tools,
 correlate findings in a shared attack graph, pull live CVE/ATT&CK intelligence,
-and write deliverables. This guide gets the `ada` CLI working end to end.
+and write deliverables. This guide gets the `nova-secure` CLI working end to end.
 
 ## 1. Prerequisites
 
 - **Python 3.11+** (you're on miniconda — fine)
-- **Rust toolchain** (to build the `ada` CLI — `cargo build --release` in `crates/ada-cli`)
+- **Rust toolchain** (to build the `nova-secure` CLI — `cargo build --release` in `crates/ada-cli`)
 - **git**
 - **Docker** — *optional*, only needed to run the scanning tools in a sandbox
   (recommended on Windows, where the Linux tools aren't natively installable)
-- **Ollama** — Ada uses Ollama exclusively as its LLM provider (local daemon or
-  Ollama Cloud). No other provider is supported.
+- **An LLM provider**: Ollama (local or cloud), OpenAI, Anthropic, OpenCode Zen,
+  Command Code, or any OpenAI-compatible endpoint. You pick it on first launch.
 
 ## 2. Install the CLI
 
@@ -23,45 +23,50 @@ pip install -e .
 cd crates/ada-cli && cargo build --release
 ```
 
-This builds the `ada` binary (`crates/ada-cli/target/release/ada`) and installs
+This builds the `nova-secure` binary (`crates/ada-cli/target/release/ada`) and installs
 the Python agent runtime editable (code edits take effect immediately, no
 reinstall). Put the built binary on your PATH, or run it by full path. Verify:
 
 ```bash
-ada --help
+nova-secure --help
 ```
 
-Bare `ada` (no arguments) launches the Sentinel TUI directly — that's the
-primary interface. `ada setup` and `ada uninstall` are the only other
+Bare `nova-secure` (no arguments) launches the Nova-Secure TUI directly — that's the
+primary interface. `nova-secure setup` and `nova-secure uninstall` are the only other
 subcommands; everything else (running agents, checking tool health, running
 the full pipeline, generating reports) happens as a slash command inside the
 TUI — see [`USAGE.md`](./USAGE.md).
 
-## 3. Configure the LLM (Ollama)
+## 3. Configure the LLM provider
 
-Create a `.env` in the repo root (it's auto-loaded from the current directory):
+The first time you run `nova-secure` in a directory with no LLM settings, it opens an
+onboarding wizard: pick a provider, confirm the base URL, enter the API key, then
+pick a model from the provider's live model list (or type a model id). The
+settings are saved to `.env` in the current directory, which `nova-secure` loads on every
+launch. Run `nova-secure` from the same directory afterwards.
 
-```ini
-ADA_LLM_MODEL=deepseek-v4-flash:cloud
-ADA_LLM_BASE_URL=https://ollama.com   # or http://localhost:11434 for a local daemon
-ADA_LLM_API_KEY=...                    # only required for cloud endpoints (e.g. ollama.com)
-```
+| Provider (`ADA_LLM_PROVIDER`) | Default base URL | Key |
+|---|---|---|
+| Ollama, local daemon (`ollama`) | `http://localhost:11434` | none |
+| Ollama Cloud (`ollama-cloud`) | `https://ollama.com` | required |
+| OpenAI (`openai`) | `https://api.openai.com/v1` | required |
+| Anthropic (`anthropic`) | `https://api.anthropic.com` | required |
+| OpenCode Zen (`opencode`) | `https://opencode.ai/zen/v1` | required |
+| Command Code (`commandcode`) | `https://api.commandcode.ai/provider/v1` | required (Provider plan) |
+| Custom OpenAI-compatible endpoint (`custom`) | you supply it | optional |
 
-For a local daemon, just run `ollama serve` and leave `ADA_LLM_BASE_URL` at its
-default (`http://localhost:11434`) — no API key needed.
+To change provider later, run `/setup` inside the TUI or `nova-secure setup` from the shell.
+You can also edit `.env` by hand; see the variable reference below.
 
-Check it from inside the TUI:
-```
-/tools
-```
-Shows the configured Ollama model/endpoint alongside tool and cache health.
+For a local Ollama daemon, run `ollama serve` first. Check the result from inside
+the TUI with `/tools`, which shows the active provider, model and endpoint.
 
 ## 4. Run an agent
 
 Launch the TUI and run a specialist directly — **works immediately, no
 security tools needed** (intelligence-only):
 ```bash
-ada
+nova-secure
 ```
 ```
 /agent security-research "Apache 2.4.49"
@@ -94,7 +99,7 @@ egress-allowlist details.
 (On Linux you can instead install tools on the host — e.g. `apt install nmap`,
 ProjectDiscovery's installer for nuclei/subfinder — and skip the container.)
 
-## 6. Sentinel workstation (TUI)
+## 6. Nova-Secure workstation (TUI)
 
 The full experience is a conversational, full-screen workstation: you talk to the
 **operator**, it plans → asks approval → runs sandboxed tools, and live
@@ -103,8 +108,8 @@ durable memory (Neo4j + Qdrant).
 
 **Local:**
 ```bash
-pip install -e .          # pulls textual + neo4j + qdrant-client[fastembed]
-ada                       # bare `ada` launches the TUI
+pip install -e .          # pulls neo4j + qdrant-client[fastembed]
+nova-secure                       # bare `nova-secure` launches the TUI
 ```
 Inside the TUI:
 ```
@@ -127,7 +132,7 @@ Memory is optional — without Neo4j/Qdrant the TUI runs on the JSON attack grap
 docker network create ada-egress
 docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
 docker compose -f infra/compose.yml up -d neo4j qdrant
-docker compose -f infra/compose.yml run --rm sentinel
+docker compose -f infra/compose.yml run --rm ada
 ```
 This brings up graph + vector memory and drops you into the workstation; tools run
 in the sandboxed toolbox container. See `infra/README.md` for the sandbox details.
@@ -142,15 +147,16 @@ in the sandboxed toolbox container. See `infra/README.md` for the sandbox detail
   shows the tool and its arguments; Approve or Reject.
 - **Audit.** Every tool invocation is logged to
   `<workspace>/.shannon/audit/tool_invocations.jsonl`.
-- Only point ADA at systems you are authorized to test.
+- Only point Nova-Secure at systems you are authorized to test.
 
 ## Environment variable reference
 
 | Var | Purpose |
 |---|---|
-| `ADA_LLM_MODEL` | Ollama model name (default: `deepseek-v4-flash:cloud`) |
-| `ADA_LLM_BASE_URL` | Ollama endpoint (default: `http://localhost:11434`) |
-| `ADA_LLM_API_KEY` | Required only for cloud Ollama endpoints (e.g. ollama.com) |
+| `ADA_LLM_PROVIDER` | `ollama`, `ollama-cloud`, `openai`, `anthropic`, `opencode`, `commandcode` or `custom` (default: `ollama`) |
+| `ADA_LLM_MODEL` | Model id at that provider (default: `deepseek-v4-flash:cloud`) |
+| `ADA_LLM_BASE_URL` | API base URL (default: the provider's) |
+| `ADA_LLM_API_KEY` | API key (not needed for a local Ollama daemon) |
 | `ADA_NVD_API_KEY` | Higher NVD (CVE) rate limits |
 | `ADA_PG_CONNECTION_STRING` | Postgres checkpointer for durable pipeline resume (else in-memory) |
 | `ADA_EXECUTION_BACKEND` | `host` (default) or `container` |

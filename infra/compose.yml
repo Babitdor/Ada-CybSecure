@@ -1,14 +1,14 @@
-# Sentinel — portable AI security workstation.
+# Nova-Secure — portable AI security workstation.
 #
-#   neo4j     — graph memory (attack graph mirror)
-#   qdrant    — semantic memory (finding recall)
-#   sentinel  — the TUI; launches per-scan toolbox containers via the docker socket
+#   neo4j   — graph memory (attack graph mirror)
+#   qdrant  — semantic memory (finding recall)
+#   ada     — the TUI; launches per-scan toolbox containers via the docker socket
 #
 # Usage:
 #   docker network create ada-egress
 #   docker build -f infra/toolbox.Dockerfile -t ada-toolbox:latest .
 #   docker compose -f infra/compose.yml up -d neo4j qdrant
-#   ANTHROPIC_API_KEY=... docker compose -f infra/compose.yml run --rm sentinel
+#   ANTHROPIC_API_KEY=... docker compose -f infra/compose.yml run --rm ada
 #       → drops you into the workstation; type:  /new acme example.com  then  Analyze example.com
 
 networks:
@@ -66,7 +66,7 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
 
-  sentinel:
+  ada:
     image: ada-app:latest
     build:
       context: ..

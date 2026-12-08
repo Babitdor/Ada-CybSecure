@@ -10,6 +10,9 @@ deliverables/
 xben-benchmark-results/
 .claude/
 
+# Rust build output (the image builds crates/ada-cli itself)
+**/target/
+
 # Git
 .git/
 .gitignore

@@ -25,10 +25,16 @@ async def astream_agent_turn(
 ) -> AsyncIterator[dict]:
     """Drive one turn of a compiled deepagents graph, yielding UI events.
 
-    Yields ``{"kind": "token"|"tool_start"|"tool_end"}`` while the turn runs,
-    then a terminal event: ``{"kind": "approval_required", "request": <HITLRequest>}``
+    Yields ``{"kind": "token"|"tool_start"|"tool_end"|"tool_output"}`` while the
+    turn runs, then a terminal event: ``{"kind": "approval_required", "request": <HITLRequest>}``
     if the run paused on an interrupt, or ``{"kind": "message", "text": "..."}``
     if it completed normally. Never raises — failures become ``{"kind": "error"}``.
+
+    ``tool_output`` events carry live subprocess output while a tool runs:
+    ``{"kind": "tool_output", "tool": <name>, "stream": "out"|"err", "text": <line>}``.
+    They are only produced when the agent's tool wrapper streams (see
+    :func:`ada.src.tools.agent_tools.run_security_tool_streaming`); a buffered
+    tool emits its whole output as one ``tool_end`` instead.
     """
     try:
         async for event in agent.astream_events(input_or_command, config, version="v2"):
@@ -40,6 +46,12 @@ async def astream_agent_turn(
             elif etype == "on_tool_end":
                 out = event.get("data", {}).get("output")
                 yield {"kind": "tool_end", "tool": name, "output": _short(out)}
+            elif etype == "on_custom_event":
+                # The streaming tool wrapper publishes live output lines here.
+                if name == "tool_output":
+                    data = event.get("data", {})
+                    yield {"kind": "tool_output", "tool": data.get("tool", ""),
+                           "stream": data.get("stream", "out"), "text": data.get("text", "")}
             elif etype == "on_chat_model_stream":
                 chunk = event.get("data", {}).get("chunk")
                 text = getattr(chunk, "content", "") if chunk is not None else ""

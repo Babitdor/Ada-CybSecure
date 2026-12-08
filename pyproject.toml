@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ada-operator"
 version = "0.1.0"
-description = "ADA — AI Security Operator (autonomous security agents)"
+description = "Nova-Secure — autonomous AI security agents"
 requires-python = ">=3.11"
 dependencies = [
     "deepagents>=0.1.0",
@@ -13,12 +13,12 @@ dependencies = [
     "langchain-anthropic>=0.3.0",
     "langchain-community>=0.3.0",
     "langchain-ollama>=1.0.0",
+    "langchain-openai>=1.0.0",   # OpenAI, OpenCode Zen, Command Code, custom endpoints
     "langsmith>=0.8.0",
     "pyyaml>=6.0",
     "jsonschema>=4.20",
     "httpx[socks]>=0.27.0",   # SOCKS extra → Tor-routed collection tools
-    # Sentinel workstation (TUI + durable memory)
-    "textual>=0.80",
+    # Durable memory (the TUI itself is the Rust `nova-secure` binary)
     "neo4j>=5.0",
     "qdrant-client[fastembed]>=1.10",
     # Tor circuit control + reporting templates
@@ -31,10 +31,7 @@ dependencies = [
 pdf = ["weasyprint>=60"]        # PDF report rendering (needs system libs)
 browser = ["playwright>=1.40"]  # headless onion collection (Mode A)
 
-# Console commands on PATH: `ada` is now the Rust binary (crates/ada-cli).
-# `sentinel` still launches the TUI directly for convenience.
-[project.scripts]
-sentinel = "ada.src.tui.app:main"
+# No console scripts: `nova-secure` (the Rust binary, crates/ada-cli) is the only launcher.
 
 [tool.setuptools.packages.find]
 where = ["."]

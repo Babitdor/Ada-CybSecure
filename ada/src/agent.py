@@ -1,4 +1,4 @@
-"""Agent factory — creates Deep Agents for Ada's pentest pipeline.
+"""Agent factory — creates Deep Agents for Nova-Secure's pentest pipeline.
 
 Uses create_deep_agent() with:
 - Per-agent system prompts (loaded from prompt templates)
@@ -70,13 +70,11 @@ async def create_agent(
     # Create backend — pass the CompositeBackend directly
     backend = create_shannon_backend(repo_path=repo_path, store=store)
 
-    # Determine model — normalize ollama: prefix through _build_ollama_model
+    # Determine model — "<provider>:<model>" or a bare model id for the configured provider
     if model_override:
-        if model_override.startswith("ollama:"):
-            model_name = model_override.removeprefix("ollama:")
-            model = _build_ollama_model(model_name)
-        else:
-            model = model_override
+        from ada.src.providers import model_from_override
+
+        model = model_from_override(model_override)
     else:
         model = _resolve_model(agent_def.model_tier)
 
@@ -104,48 +102,14 @@ def _get_playwright_session(agent_name: AgentName) -> str:
 
 
 def _resolve_model(model_tier: str | None) -> object:
-    """Resolve a model tier to a ChatOllama instance.
+    """Build the configured chat model (see :mod:`ada.src.providers`).
 
-    Ada is configured to use Ollama exclusively — there is no Anthropic or
-    other cloud-provider fallback. ``model_tier`` is accepted for call-site
-    compatibility (large/small) but Ada currently uses a single configured
-    model for every tier; tier-specific Ollama models are a future refinement.
-
-    Environment variables:
-      ADA_LLM_MODEL      Ollama model name (default: deepseek-v4-flash:cloud)
-      ADA_LLM_BASE_URL   Base URL for the Ollama API (default: http://localhost:11434)
-      ADA_LLM_API_KEY    Optional API key for cloud Ollama endpoints (e.g. ollama.com)
+    ``model_tier`` (large/small) is accepted for call-site compatibility; every
+    tier currently uses the one configured model.
     """
-    import os as _os
+    from ada.src.providers import build_chat_model
 
-    model_name = _os.environ.get("ADA_LLM_MODEL", "deepseek-v4-flash:cloud")
-    return _build_ollama_model(model_name)
-
-
-def _build_ollama_model(model_name: str) -> object:
-    """Build a ChatOllama instance with configurable base URL and API key.
-
-    For Ollama Cloud, set ADA_LLM_BASE_URL=https://ollama.com and
-    ADA_LLM_API_KEY to an ollama.com key. ChatOllama has no api_key
-    field, so the key is forwarded to the underlying httpx client as a
-    Bearer Authorization header. For a local daemon, leave the key unset.
-    """
-    import os as _os
-    from langchain_ollama import ChatOllama
-
-    base_url = _os.environ.get("ADA_LLM_BASE_URL", "http://localhost:11434")
-    api_key = _os.environ.get("ADA_LLM_API_KEY")
-
-    kwargs: dict = {
-        "model": model_name,
-        "base_url": base_url,
-        "temperature": 0.1,
-        "num_predict": 16384,
-    }
-    if api_key:
-        kwargs["client_kwargs"] = {"headers": {"Authorization": f"Bearer {api_key}"}}
-
-    return ChatOllama(**kwargs)
+    return build_chat_model()
 
 
 _VULN_AGENT_NAMES = ["injection-vuln", "xss-vuln", "auth-vuln", "ssrf-vuln", "authz-vuln"]
@@ -246,11 +210,9 @@ async def create_phase_orchestrator(
     # Determine orchestrator model
     orch_model = None
     if model_override:
-        if model_override.startswith("ollama:"):
-            model_name = model_override.removeprefix("ollama:")
-            orch_model = _build_ollama_model(model_name)
-        else:
-            orch_model = model_override
+        from ada.src.providers import model_from_override
+
+        orch_model = model_from_override(model_override)
     else:
         orch_model = _resolve_model(None)
 

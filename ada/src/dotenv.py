@@ -1,7 +1,7 @@
-"""Minimal .env loader, shared by every Ada entry point.
+"""Minimal .env loader, shared by every Nova-Secure entry point.
 
-Kept as a standalone module (no other Ada imports) so any entry point —
-``ada.src.main``, ``ada.src.tui.app``, or a future one — can load ``.env``
+Kept as a standalone module (no other ada.src imports) so any entry point —
+``ada.src.main``, ``ada.src.bridge``, or a future one — can load ``.env``
 without pulling in heavier dependencies just for this one function.
 """
 
@@ -29,3 +29,30 @@ def load_dotenv(path: str = ".env") -> None:
             val = val.strip().strip("\"'")
             if key and key not in os.environ:
                 os.environ[key] = val
+
+
+def update_dotenv(settings: dict[str, str | None], path: str = ".env") -> None:
+    """Write settings into a .env file and os.environ.
+
+    Existing keys are rewritten in place, new ones appended, ``None`` removes
+    the key. Comments and every other line are kept.
+    """
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        key = line.partition("=")[0].strip()
+        if key in settings and not line.lstrip().startswith("#"):
+            seen.add(key)
+            if settings[key] is not None:
+                out.append(f"{key}={settings[key]}")
+        else:
+            out.append(line)
+    out += [f"{k}={v}" for k, v in settings.items() if k not in seen and v is not None]
+    p.write_text("\n".join(out) + "\n", encoding="utf-8")
+    for k, v in settings.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
