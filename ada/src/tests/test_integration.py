@@ -95,6 +95,17 @@ async def test_prompt_manager():
     print(f"  ✅ Prompt ({len(prompt)} chars)")
 
 
+async def test_operator_prompt_fills_engagement_variables():
+    """Regression: {{ENGAGEMENT}}/{{SCOPE}}/{{GRAPH_SUMMARY}} reached the model unfilled."""
+    from ada.src.services.prompt_manager import load_prompt
+
+    prompt = await load_prompt("agents/operator", variables={
+        "web_url": "", "repo_path": TEST_REPO, "ENGAGEMENT": "acme",
+        "SCOPE": "scope: domains=example.com", "GRAPH_SUMMARY": "graph is empty"})
+    assert "{{" not in prompt
+    assert "Engagement: acme" in prompt and "domains=example.com" in prompt and "graph is empty" in prompt
+
+
 async def test_prompt_with_config():
     from ada.src.config.parser import parse_config_yaml, distribute_config
     from ada.src.services.prompt_manager import load_prompt

@@ -41,11 +41,13 @@ async def astream_agent_turn(
             etype = event.get("event")
             name = event.get("name", "")
             if etype == "on_tool_start":
-                yield {"kind": "tool_start", "tool": name,
+                yield {"kind": "tool_start", "tool": name, "id": event.get("run_id", ""),
                        "input": event.get("data", {}).get("input")}
             elif etype == "on_tool_end":
                 out = event.get("data", {}).get("output")
-                yield {"kind": "tool_end", "tool": name, "output": _short(out)}
+                # ToolMessage → its content, not the repr of the whole message.
+                yield {"kind": "tool_end", "tool": name, "id": event.get("run_id", ""),
+                       "output": _short(getattr(out, "content", out))}
             elif etype == "on_custom_event":
                 # The streaming tool wrapper publishes live output lines here.
                 if name == "tool_output":

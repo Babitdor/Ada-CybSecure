@@ -137,6 +137,11 @@ async def _interpolate_variables(
 
     result = template
 
+    # Any {{KEY}} the caller passed by name (e.g. the operator's ENGAGEMENT,
+    # SCOPE, GRAPH_SUMMARY). The fixed names below keep their defaults.
+    for key, value in variables.items():
+        result = result.replace("{{" + key + "}}", str(value))
+
     # Basic variable substitution
     result = result.replace("{{WEB_URL}}", web_url)
     result = result.replace("{{REPO_PATH}}", repo_path)

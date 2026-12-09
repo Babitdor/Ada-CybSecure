@@ -87,6 +87,19 @@ class ToolResult:
         return _truncate("\n".join(lines))
 
 
+def _agent_path(path: "str | Path | None", workspace: str) -> str | None:
+    """A path as the agent's file tools see it ("/scratchpad/x.xml"), not a host path.
+
+    The deepagents filesystem is rooted at the workspace and rejects host paths.
+    """
+    if not path:
+        return None
+    try:
+        return "/" + Path(path).resolve().relative_to(Path(workspace).resolve()).as_posix()
+    except ValueError:  # outside the workspace: leave it as is
+        return str(path)
+
+
 # ── run_security_tool ─────────────────────────────────────────────────
 
 def _make_run_security_tool(
@@ -109,8 +122,9 @@ def _make_run_security_tool(
                   searchsploit, theHarvester, recon-ng, dnstwist,
                   volatility3, tshark, sleuthkit, docker-bench-security.
             target: The target (domain, URL, or host) — must be in scope.
-            command: Optional command variant for the tool (defaults to the
-                  tool's primary command).
+            command: Optional command *template name* for the tool, e.g. "scan"
+                  (defaults to the tool's primary command). Never a shell
+                  command line: the error lists the valid names.
 
         Returns a structured result: status, findings added to the graph, and
         the path to the raw tool output (kept in scratchpad/ for evidence).
@@ -158,7 +172,7 @@ def _make_run_security_tool(
             status=status,
             summary="; ".join(summary_bits),
             findings_added=added,
-            raw_output_path=result.output_file,
+            raw_output_path=_agent_path(result.output_file, workspace),
         ).render()
 
     return StructuredTool.from_function(
@@ -234,7 +248,7 @@ def _make_run_security_tool_streaming(
             status=status,
             summary="; ".join(summary_bits),
             findings_added=added,
-            raw_output_path=result.output_file,
+            raw_output_path=_agent_path(result.output_file, workspace),
         ).render()
 
     return StructuredTool.from_function(
@@ -595,7 +609,7 @@ def _make_fetch_onion_page(workspace: str, scope: "Scope | None" = None) -> Stru
         return ToolResult(
             status="ok",
             summary=f"Fetched {url} ({len(html)} bytes)",
-            raw_output_path=str(raw_path) if raw_path else None,
+            raw_output_path=_agent_path(raw_path, workspace),
         ).render()
 
     return StructuredTool.from_function(
@@ -644,7 +658,7 @@ def _make_render_onion_page(workspace: str, scope: "Scope | None" = None) -> Str
         return ToolResult(
             status="ok",
             summary=f"Rendered {url} ({len(text)} chars); screenshot {shot.name}",
-            raw_output_path=str(txt_path),
+            raw_output_path=_agent_path(txt_path, workspace),
         ).render()
 
     return StructuredTool.from_function(

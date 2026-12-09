@@ -9,6 +9,7 @@ Rust → Python (one object per line on stdin):
     {"op": "list_models", "provider", "base_url", "api_key"}   onboarding: fetch models
     {"op": "save_config", "provider", "base_url", "api_key", "model"}  onboarding: finish
     {"op": "onboard_cancel"}                           onboarding: skip
+    {"op": "interrupt"}                                stop the running turn (Esc)
 
 Python → Rust (one object per line on the *original* stdout; field ``ev``):
     line        {style, text}          system/status line; style ∈ info|dim|ok|warn|err|cmd|title
@@ -16,13 +17,15 @@ Python → Rust (one object per line on the *original* stdout; field ``ev``):
     busy        {on}                   a turn/worker started (true) or finished (false)
     token       {text}                 streamed assistant text
     turn_end    {}                     the assistant message is finished
-    tool_start  {tool, input}
-    tool_output {text}
-    tool_end    {tool, ok}
+    tool_start  {tool, input, id}      id: the tool run, so parallel calls don't cross
+    tool_output {text, id?}            no id: live output of the latest running tool
+    tool_end    {tool, ok, id}             ok=false when the tool reported "[error] …"
     approval    {id, actions:[{name, description, args}]}   HITL gate; answer with "decision"
     status      {text}                 statusbar text
     graph       {hosts:[[host, os, ports]], findings:[[sev, title, host, cve]]}
     drawer      {tab}                  open the monitor drawer (tasks|assets|findings)
+    commands    {commands:[{name, args, desc}], completions:{cmd: [values]}}   slash popup
+    clear       {}                     wipe the transcript (/clear)
     models      {models, current}      open the model picker
     onboarding  {providers, current}   open the provider onboarding wizard
     onboard_models {models, error}     answer to "list_models"
@@ -39,6 +42,7 @@ never corrupt the protocol; the Rust side sends stderr to ``~/.ada/tui.log``.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
 import sys
@@ -49,31 +53,62 @@ import httpx
 from langgraph.checkpoint.memory import InMemorySaver
 
 from ada.src import providers
-from ada.src.dotenv import load_dotenv, update_dotenv
+from ada.src.dotenv import get_secret, load_dotenv, update_dotenv
 from ada.src.engagement import EngagementManager
 from ada.src.operator import create_operator, resume_operator, stream_operator
 from ada.src.tools.scope import Scope
 
-HELP = """Commands
-  /new <name> [scope…]   create/open an engagement (scope = domains or CIDRs)
-  /open <name>           open an existing engagement
-  /workspaces            list engagements
-  /scope                 show scope    /scope add <x>    /scope all
-  /import <path>         import a scan file into the graph
-  /report [type]         generate a report (technical|executive|scorecard)
-  /agent --list          list specialist agents
-  /agent <name> <target> run one specialist agent against a target
-  /tools                 tool / intel / cache health report
-  /pipeline <url> <repo> run the full 5-phase web-pentest pipeline
-  /monitor               open the monitor drawer (Tasks tab)
-  /tasks /assets /findings   monitor drawer on that tab
-  /circuit               verify Tor + rotate circuit (NEWNYM)
-  /vnc                   open the interactive Tor Browser (noVNC)
-  /model [name]          switch model (/model lists the provider's models)
-  /setup                 choose the LLM provider, endpoint, key and model
-  /help                  this help     /quit             exit
+# The one command table: /help, the TUI's slash popup ("commands" event) and
+# "did you mean" all read it. (group, name, args, description)
+COMMANDS: list[tuple[str, str, str, str]] = [
+    ("Engagement", "/new", "<name> [scope…]", "create or open an engagement (scope = domains / CIDRs)"),
+    ("Engagement", "/open", "[name]", "open an engagement (no name: list them)"),
+    ("Engagement", "/workspaces", "", "list engagements"),
+    ("Engagement", "/scope", "[add <x> | all]", "show or extend the scope"),
+    ("Engagement", "/status", "", "engagement, model, backend and graph at a glance"),
+    ("Run", "/agent", "[name] [target]", "run one specialist agent (no args: list them)"),
+    ("Run", "/pipeline", "<url> <repo>", "full 5-phase web-pentest pipeline"),
+    ("Run", "/import", "<path>", "import a scan file into the attack graph"),
+    ("Run", "/report", "[type]", "write a report: technical | executive | scorecard"),
+    ("Run", "/stop", "", "stop the running turn (same as Esc)"),
+    ("Monitor", "/monitor", "", "open the monitor drawer"),
+    ("Monitor", "/assets", "", "monitor drawer: discovered hosts"),
+    ("Monitor", "/findings", "", "monitor drawer: vulnerabilities"),
+    ("Monitor", "/tools", "", "tool, intel and cache health report"),
+    ("Tor", "/circuit", "", "verify Tor and rotate the circuit"),
+    ("Tor", "/vnc", "", "open the interactive Tor Browser (noVNC)"),
+    ("Session", "/model", "[name]", "switch model for this session"),
+    ("Session", "/setup", "", "choose provider, endpoint, key and default model"),
+    ("Session", "/clear", "", "clear the screen and start a fresh conversation"),
+    ("Session", "/help", "[command]", "all commands, or details for one"),
+    ("Session", "/quit", "", "exit Nova-Secure"),
+]
+ALIASES = {"/exit": "/quit", "/q": "/quit", "/?": "/help", "/h": "/help", "/tasks": "/monitor",
+           "/ls": "/workspaces", "/cancel": "/stop"}
+REPORT_TYPES = ("technical", "executive", "scorecard")
 
-Then just type, e.g.:  Analyze scanme.nmap.org"""
+
+def help_text(cmd: str | None = None) -> str:
+    if cmd:
+        name = cmd if cmd.startswith("/") else "/" + cmd
+        name = ALIASES.get(name, name)
+        for _, n, args, desc in COMMANDS:
+            if n == name:
+                aka = [a for a, t in ALIASES.items() if t == n]
+                out = [f"{n} {args}".rstrip(), f"  {desc}"]
+                if aka:
+                    out.append(f"  aliases: {', '.join(aka)}")
+                return "\n".join(out)
+        return f"No command {name}. /help lists them."
+    lines, group = [], None
+    for g, n, args, desc in COMMANDS:
+        if g != group:
+            lines.append(g if group is None else f"\n{g}")
+            group = g
+        lines.append(f"  {(n + ' ' + args).rstrip():<26} {desc}")
+    lines.append("\nOr just type a goal, e.g.  Analyze scanme.nmap.org    (Esc stops a running turn)")
+    return "\n".join(lines)
+
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -96,6 +131,7 @@ class Session:
         self._approvals: dict[int, asyncio.Future] = {}
         self._next_id = 0
         self._tasks: set[asyncio.Task] = set()
+        self._turn: asyncio.Task | None = None  # the agent turn in flight, if any
 
     # ── output helpers ───────────────────────────────────────────────
     def emit(self, ev: str, **data: Any) -> None:
@@ -115,7 +151,7 @@ class Session:
             return
         self._greeted = True
         self.say("Nova-Secure", "title")
-        self.say(HELP)
+        self.say("Type / for commands · /help for the full list · Esc stops a running turn", "dim")
         existing = self.manager.list()
         if existing:
             self.say(f"Engagements: {', '.join(existing)}  —  /open <name>")
@@ -136,6 +172,8 @@ class Session:
             self.spawn(self._onboard_models(msg))
         elif op == "save_config":
             self.save_config(msg)
+        elif op == "interrupt":
+            self.stop()
         elif op == "onboard_cancel":
             self.emit("onboarded")
             if not providers.is_configured():
@@ -151,35 +189,62 @@ class Session:
             self.slash(text)
         elif self.engagement is None:
             self.say("Open an engagement first: /new <name> <scope> or /open <name>", "warn")
+        elif self.turn_running():
+            self.say("Nova is still working — wait, or press Esc to stop it.", "warn")
         else:
             self.emit("user", text=text)
-            self.spawn(self._run_turn(text))
+            self.spawn(self._run_turn(text), turn=True)
 
-    def spawn(self, coro) -> None:
-        """Run a long command concurrently so approvals can arrive meanwhile."""
+    def turn_running(self) -> bool:
+        return self._turn is not None and not self._turn.done()
+
+    def spawn(self, coro, turn: bool = False) -> None:
+        """Run a long command concurrently so approvals can arrive meanwhile.
+
+        ``turn`` marks an agent turn: only one runs at a time (they share a thread).
+        """
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._task_done)
+        if turn:
+            self._turn = task
+
+    def stop(self) -> None:
+        """Cancel everything in flight (Esc / /stop). Pending approvals count as rejected."""
+        live = [t for t in self._tasks if not t.done()]
+        if not live:
+            self.say("Nothing is running.", "dim")
+            return
+        for fut in self._approvals.values():
+            fut.cancel()
+        self._approvals.clear()
+        for task in live:
+            task.cancel()
+        # ponytail: tools already handed to a thread/subprocess finish on their own;
+        # killing them needs a cancel hook in ToolExecutor.
+        self.say("■ Stopped. A tool already launched may still finish in the background.", "warn")
 
     def _task_done(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            self.say(f"error: {task.exception()}", "err")
+            self.say(error_text(task.exception()), "err")
 
     def slash(self, text: str) -> None:
         parts = text.split()
-        cmd, args = parts[0], parts[1:]
-        needs_engagement = {"/scope", "/report", "/pipeline", "/monitor", "/tasks",
-                            "/assets", "/findings"}
+        cmd, args = ALIASES.get(parts[0].lower(), parts[0].lower()), parts[1:]
+        needs_engagement = {"/scope", "/report", "/pipeline", "/monitor", "/assets", "/findings", "/import"}
         if cmd in needs_engagement and self.engagement is None:
-            self.say("Open an engagement first.", "warn")
+            self.say(f"{cmd} needs an engagement — /new <name> <scope> or /open <name>", "warn")
             return
-        if cmd in ("/quit", "/exit"):
+        if cmd in {"/agent", "/pipeline", "/import"} and args and self.turn_running():
+            self.say("Nova is still working — wait, or press Esc to stop it.", "warn")
+            return
+        if cmd == "/quit":
             self.emit("quit")
         elif cmd == "/help":
-            self.say(HELP)
-        elif cmd == "/workspaces":
-            self.say("Engagements: " + (", ".join(self.manager.list()) or "(none)"))
+            self.say(help_text(args[0] if args else None))
+        elif cmd == "/workspaces" or (cmd == "/open" and not args):
+            self._list_engagements()
         elif cmd == "/new":
             if not args:
                 self.say("Usage: /new <name> [scope domains/cidrs…]", "warn")
@@ -192,33 +257,48 @@ class Session:
             self.say(f"Created/opened engagement {args[0]} — {scope.describe()}", "ok")
             self.refresh()
         elif cmd == "/open":
-            if not args:
-                self.say("Usage: /open <name>", "warn")
-                return
             try:
                 self.engagement = self.manager.open(args[0])
             except KeyError as exc:
-                self.say(str(exc), "err")
+                self.say(str(exc).strip("'\""), "err")
                 return
             self.operator = None
             self.say(f"Opened {args[0]} — {self.engagement.scope.describe()}", "ok")
             self.refresh()
         elif cmd == "/scope":
             self._slash_scope(args)
+        elif cmd == "/status":
+            self.say(self.status_text())
         elif cmd == "/import":
-            if self.engagement is None or not args:
-                self.say("Usage (with an engagement open): /import <path>", "warn")
+            if not args:
+                self.say("Usage: /import <path>", "warn")
                 return
             self.say(f"> import {args[0]}", "cmd")
             self.spawn(self._run_turn(
-                f"Import the scan file at {args[0]} using import_scan, then summarize."))
+                f"Import the scan file at {args[0]} using import_scan, then summarize."), turn=True)
         elif cmd == "/report":
-            self.spawn(self._generate_report(args[0] if args else "technical"))
+            kind = args[0].lower() if args else "technical"
+            if kind not in REPORT_TYPES:
+                self.say(f"Unknown report type {kind!r} — use one of: {', '.join(REPORT_TYPES)}", "warn")
+                return
+            self.spawn(self._generate_report(kind))
         elif cmd == "/agent":
             self._slash_agent(args)
+        elif cmd == "/stop":
+            self.stop()
+        elif cmd == "/clear":
+            if self.turn_running():
+                self.say("Nova is still working — press Esc to stop it first.", "warn")
+                return
+            self.checkpointer = InMemorySaver()
+            self.operator = None
+            self.emit("clear")
+            where = f"engagement {self.engagement.name}" if self.engagement else "no engagement open"
+            self.say(f"New conversation · {where}", "dim")
+            self.refresh()
         elif cmd == "/tools":
             self.spawn(self._run_tools())
-        elif cmd in ("/monitor", "/tasks", "/assets", "/findings"):
+        elif cmd in ("/monitor", "/assets", "/findings"):
             self.refresh()
             self.emit("drawer", tab="tasks" if cmd == "/monitor" else cmd[1:])
         elif cmd == "/pipeline":
@@ -226,7 +306,7 @@ class Session:
                 self.say("Usage: /pipeline <url> <repo>", "warn")
                 return
             self.say(f"> pipeline {args[0]} {args[1]}", "cmd")
-            self.spawn(self._run_pipeline(args[0], args[1]))
+            self.spawn(self._run_pipeline(args[0], args[1]), turn=True)
         elif cmd == "/circuit":
             self.spawn(self._circuit())
         elif cmd == "/vnc":
@@ -241,7 +321,36 @@ class Session:
         elif cmd == "/setup":
             self.open_onboarding()
         else:
-            self.say(f"Unknown command {cmd}. /help for commands.", "err")
+            names = [c[1] for c in COMMANDS] + list(ALIASES)
+            close = difflib.get_close_matches(cmd, names, n=1, cutoff=0.6)
+            hint = f" Did you mean {ALIASES.get(close[0], close[0])}?" if close else ""
+            self.say(f"Unknown command {cmd}.{hint}  /help lists them.", "err")
+
+    def _list_engagements(self) -> None:
+        names = self.manager.list()
+        if not names:
+            self.say("No engagements yet — /new <name> <scope>", "dim")
+            return
+        current = self.engagement.name if self.engagement else None
+        rows = [f"  {'●' if n == current else ' '} {n}" for n in names]
+        self.say("Engagements  (/open <name>)\n" + "\n".join(rows))
+
+    def status_text(self) -> str:
+        cfg = providers.current()
+        rows = []
+        if self.engagement is None:
+            rows.append(("engagement", "none — /new <name> <scope>"))
+        else:
+            stats = self.engagement.load_graph().stats
+            rows += [("engagement", self.engagement.name),
+                     ("scope", self.engagement.scope.describe()),
+                     ("graph", f"{stats['hosts']} hosts · {stats['vulnerabilities']} vulns"),
+                     ("workspace", str(self.engagement.workspace))]
+        rows += [("model", f"{cfg['provider']} · {cfg['model'] or '(none)'}  @ {cfg['base_url']}"),
+                 ("backend", os.environ.get("ADA_EXECUTION_BACKEND", "host")),
+                 ("transport", self.transport),
+                 ("state", "working" if self.turn_running() else "idle")]
+        return "Status\n" + "\n".join(f"  {k:<11} {v}" for k, v in rows)
 
     def _slash_scope(self, args: list[str]) -> None:
         scope = self.engagement.scope
@@ -272,7 +381,7 @@ class Session:
             self.say("Usage: /agent <name> <target>", "warn")
             return
         self.say(f"> agent {args[0]} {args[1]}", "cmd")
-        self.spawn(self._run_agent(args[0], args[1]))
+        self.spawn(self._run_agent(args[0], args[1]), turn=True)
 
     # ── model ────────────────────────────────────────────────────────
     async def _slash_model(self, args: list[str]) -> None:
@@ -308,9 +417,9 @@ class Session:
         """The typed key, else the saved one if the provider is unchanged."""
         if msg.get("api_key"):
             return str(msg["api_key"])
-        if msg.get("provider") == providers.current()["provider"]:
-            return os.environ.get("ADA_LLM_API_KEY") or None
-        return None
+        if msg.get("provider") == providers.current()["provider"] and os.environ.get("ADA_LLM_API_KEY"):
+            return os.environ["ADA_LLM_API_KEY"]
+        return get_secret("ADA_LLM_API_KEY", str(msg.get("provider") or ""))
 
     async def _onboard_models(self, msg: dict) -> None:
         pid = msg.get("provider")
@@ -333,7 +442,7 @@ class Session:
             self.emit("onboard_models", models=[], error="provider, base URL and model are required")
             return
         key = self._key_for(msg) if p.needs_key or p.id == "custom" else None
-        update_dotenv({
+        plaintext = update_dotenv({
             "ADA_LLM_PROVIDER": p.id,
             "ADA_LLM_MODEL": model,
             # Only persist a base URL that differs from the provider default.
@@ -342,7 +451,11 @@ class Session:
         })
         self.operator = None
         self.emit("onboarded")
-        self.say(f"Saved {p.label} · {model} to .env", "ok")
+        self.say(f"Saved {p.label} · {model} to .env"
+                 + (" · API key in the OS keychain" if key and not plaintext else ""), "ok")
+        if plaintext:
+            self.say("No OS keychain available — the API key was written to .env in plaintext "
+                     "(owner-only). Keep that file out of version control.", "warn")
         if p.needs_key and not key:
             self.say(f"{p.label} needs an API key — run /setup to add one.", "warn")
         self.greet()
@@ -421,15 +534,20 @@ class Session:
                 if kind == "token":
                     self.emit("token", text=ev["text"])
                 elif kind == "tool_start":
-                    self.emit("tool_start", tool=ev["tool"], input=str(ev.get("input", ""))[:80])
+                    self.emit("tool_start", tool=ev["tool"], input=brief_input(ev.get("input")),
+                              id=str(ev.get("id") or ""))
                 elif kind == "tool_output":
                     if ev.get("text"):
                         self.emit("tool_output", text=ev["text"].rstrip("\n"))
                 elif kind == "tool_end":
-                    self.emit("tool_end", tool=ev.get("tool", "?"), ok=True)
+                    out = str(ev.get("output") or "").strip()
+                    tid = str(ev.get("id") or "")
+                    if out:  # the result summary, under any streamed lines
+                        self.emit("tool_output", text=out, id=tid)
+                    self.emit("tool_end", tool=ev.get("tool", "?"), ok=not out.startswith("[error]"), id=tid)
                 elif kind == "error":
                     self.emit("tool_end", tool="", ok=False)
-                    self.say(f"error: {ev['error']}", "err")
+                    self.say(error_text(ev["error"]), "err")
                 elif kind == "approval_required":
                     decisions = await self.approve(ev["request"])
                     self.say("approved" if decisions[0]["type"] == "approve" else "rejected", "warn")
@@ -498,7 +616,8 @@ class Session:
 
     # ── state push ───────────────────────────────────────────────────
     def refresh(self) -> None:
-        """Push statusbar text and the Assets/Findings snapshot."""
+        """Push statusbar text, the Assets/Findings snapshot and slash completions."""
+        self.emit_commands()
         cfg = providers.current()
         model = f"{cfg['provider']}/{cfg['model']}" if providers.is_configured() else "no provider (/setup)"
         if self.engagement is None:
@@ -515,6 +634,19 @@ class Session:
         findings = [[v.severity.upper(), (v.title or "")[:60], v.host or "", v.cve or ""]
                     for v in vulns[:200]]
         self.emit("graph", hosts=hosts, findings=findings)
+
+
+    def emit_commands(self) -> None:
+        from ada.src.types.standalone_agents import STANDALONE_AGENTS
+
+        self.emit("commands",
+                  commands=[{"name": n, "args": a, "desc": d} for _, n, a, d in COMMANDS],
+                  completions={"/open": self.manager.list(), "/report": list(REPORT_TYPES),
+                               "/agent": [f"{n} " for n in sorted(STANDALONE_AGENTS)],
+                               # A trailing space means "needs more input": the popup
+                               # fills it in instead of running it.
+                               "/scope": ["add ", "all"],
+                               "/help": [c[1] for c in COMMANDS]})
 
 
 def scope_add(scope: Scope, item: str) -> None:
@@ -534,6 +666,28 @@ def list_agents_text() -> str:
     lines.append("\nPipeline-phase agents (run via /pipeline, not directly):")
     lines.append("  " + ", ".join(AGENTS))
     return "\n".join(lines)
+
+
+def brief_input(value: object, limit: int = 100) -> str:
+    """One-line tool input for the transcript: dict values joined, not a repr."""
+    if isinstance(value, dict):
+        value = " ".join(str(v) for v in value.values() if v not in (None, ""))
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+_MODEL_GONE = ("status code: 404", "status code: 410", "model_not_found", "not found for model",
+               "was retired", "does not exist")
+
+
+def error_text(err: object) -> str:
+    """An error line, plus a next step when the provider says the model is gone."""
+    text = f"error: {err}"
+    if any(marker in str(err).lower() for marker in _MODEL_GONE):
+        text += "\n→ The model isn't available. Pick another: /model (this session) or /setup (saved)."
+    elif "status code: 402" in str(err).lower() or "insufficient_quota" in str(err).lower():
+        text += "\n→ The provider wants credits or a plan. Switch provider with /setup."
+    return text
 
 
 def _short_error(exc: Exception) -> str:

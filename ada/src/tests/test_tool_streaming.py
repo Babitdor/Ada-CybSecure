@@ -248,3 +248,13 @@ async def test_agent_stream_surfaces_tool_output_events():
     assert tool_outputs[0]["stream"] == "out"
     assert "Starting Nmap" in tool_outputs[0]["text"]
     assert "Port 80 open" in tool_outputs[1]["text"]
+
+
+def test_raw_output_path_is_reported_as_agent_virtual_path(tmp_path):
+    """Regression: the agent got a Windows host path, which its file tools reject."""
+    from ada.src.tools.agent_tools import _agent_path
+
+    assert _agent_path(tmp_path / "scratchpad" / "nmap.xml", str(tmp_path)) == "/scratchpad/nmap.xml"
+    assert _agent_path(None, str(tmp_path)) is None
+    outside = tmp_path.parent / "elsewhere.txt"
+    assert _agent_path(outside, str(tmp_path)) == str(outside)

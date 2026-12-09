@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from ada.src import bridge, providers
-from ada.src.dotenv import update_dotenv
+from ada.src.dotenv import load_dotenv, update_dotenv
 
 LLM_VARS = ("ADA_LLM_PROVIDER", "ADA_LLM_MODEL", "ADA_LLM_BASE_URL", "ADA_LLM_API_KEY")
 
@@ -207,28 +207,57 @@ def test_setup_flag_reopens_onboarding_when_configured(configured):
                                       "base_url": "http://localhost:11434", "has_key": False}
 
 
-def test_save_config_writes_env_and_greets(engagements_dir):
+def test_save_config_writes_env_and_greets(engagements_dir, memory_keyring):
     s = _session()
     s.start()
     s.handle({"op": "save_config", "provider": "opencode", "base_url": "https://opencode.ai/zen/v1",
               "api_key": "zen-key", "model": "qwen3-coder"})
     env = Path(".env").read_text()
     assert "ADA_LLM_PROVIDER=opencode\n" in env and "ADA_LLM_MODEL=qwen3-coder\n" in env
-    assert "ADA_LLM_API_KEY=zen-key\n" in env
+    assert "zen-key" not in env  # the key goes to the OS keychain, never .env
+    assert memory_keyring.store[("nova-secure", "ADA_LLM_API_KEY@opencode")] == "zen-key"
+    assert os.environ["ADA_LLM_API_KEY"] == "zen-key"
     assert "ADA_LLM_BASE_URL" not in env  # default URL isn't persisted
     assert _of(s.events, "onboarded")
     assert {"ev": "line", "style": "title", "text": "Nova-Secure"} in s.events
 
 
-def test_save_config_keeps_saved_key_for_same_provider(configured, monkeypatch):
+def test_save_config_keeps_saved_key_for_same_provider(configured, monkeypatch, memory_keyring):
     monkeypatch.setenv("ADA_LLM_PROVIDER", "openai")
     monkeypatch.setenv("ADA_LLM_API_KEY", "old-key")
     s = _session(onboard=True)
     s.handle({"op": "save_config", "provider": "openai", "base_url": "", "api_key": "", "model": "gpt-x"})
-    assert "ADA_LLM_API_KEY=old-key\n" in Path(".env").read_text()
-    # Switching to a keyless local daemon drops the key.
+    assert memory_keyring.store[("nova-secure", "ADA_LLM_API_KEY@openai")] == "old-key"
+    # Switching to a keyless local daemon drops the key from the session, not the keychain...
     s.handle({"op": "save_config", "provider": "ollama", "base_url": "", "api_key": "", "model": "llama"})
-    assert "ADA_LLM_API_KEY" not in Path(".env").read_text()
+    assert "ADA_LLM_API_KEY" not in Path(".env").read_text() and "ADA_LLM_API_KEY" not in os.environ
+    # ...so going back to OpenAI reuses the stored key.
+    s.handle({"op": "save_config", "provider": "openai", "base_url": "", "api_key": "", "model": "gpt-x"})
+    assert os.environ["ADA_LLM_API_KEY"] == "old-key"
+
+
+def test_load_dotenv_moves_plaintext_secrets_into_keychain(engagements_dir, memory_keyring, monkeypatch):
+    monkeypatch.delenv("ADA_NVD_API_KEY", raising=False)
+    Path(".env").write_text("ADA_LLM_PROVIDER=openai\nADA_LLM_API_KEY=sk-1\nADA_NVD_API_KEY=nvd\n")
+    load_dotenv()
+    assert Path(".env").read_text() == "ADA_LLM_PROVIDER=openai\n"
+    assert memory_keyring.store[("nova-secure", "ADA_LLM_API_KEY@openai")] == "sk-1"
+    assert os.environ["ADA_LLM_API_KEY"] == "sk-1" and os.environ["ADA_NVD_API_KEY"] == "nvd"
+    # Next launch: the key comes from the keychain alone.
+    monkeypatch.delenv("ADA_LLM_API_KEY")
+    load_dotenv()
+    assert os.environ["ADA_LLM_API_KEY"] == "sk-1"
+
+
+def test_secrets_fall_back_to_plaintext_without_keychain(engagements_dir):
+    import keyring
+    from keyring.backends.null import Keyring as NullKeyring
+
+    keyring.set_keyring(NullKeyring())
+    s = _session()
+    s.handle({"op": "save_config", "provider": "openai", "base_url": "", "api_key": "sk-2", "model": "m"})
+    assert "ADA_LLM_API_KEY=sk-2\n" in Path(".env").read_text()
+    assert any("plaintext" in e["text"] for e in _of(s.events, "line"))
 
 
 def test_save_config_rejects_missing_fields(engagements_dir):
@@ -263,9 +292,10 @@ async def test_drive_forwards_events_and_waits_for_approval(session):
 
     async def stream():
         yield {"kind": "token", "text": "hi"}
-        yield {"kind": "tool_start", "tool": "run_security_tool", "input": {"tool": "nmap"}}
+        yield {"kind": "tool_start", "tool": "run_security_tool", "id": "r1", "input": {"tool": "nmap"}}
         yield {"kind": "tool_output", "text": "PORT 80\n"}
-        yield {"kind": "tool_end", "tool": "run_security_tool"}
+        yield {"kind": "tool_end", "tool": "run_security_tool", "id": "r1",
+               "output": "[error] nmap did not run\nerror: no command 'x'. Available: scan"}
         yield {"kind": "approval_required", "request": {
             "action_requests": [{"name": "run_security_tool", "args": {"path": Path("x")}}]}}
 
@@ -292,7 +322,95 @@ async def test_drive_forwards_events_and_waits_for_approval(session):
     kinds = [e["ev"] for e in session.events]
     assert kinds.count("busy") == 4  # outer + resumed turn, on/off each
     assert {"ev": "tool_output", "text": "PORT 80"} in session.events
-    assert kinds[-3:] == ["busy", "status", "graph"]
+    assert {"ev": "tool_start", "tool": "run_security_tool", "input": "nmap", "id": "r1"} in session.events
+    # The result summary is shown, and "[error]" marks the call failed.
+    assert {"ev": "tool_output",
+            "id": "r1", "text": "[error] nmap did not run\nerror: no command 'x'. Available: scan"} in session.events
+    assert {"ev": "tool_end", "tool": "run_security_tool", "ok": False, "id": "r1"} in session.events
+    assert kinds[-4:] == ["busy", "commands", "status", "graph"]
+
+
+# ── slash commands ──────────────────────────────────────────────────
+
+def _lines(session):
+    return [e["text"] for e in _of(session.events, "line")]
+
+
+def test_commands_event_feeds_popup_and_completions(session):
+    session.start()
+    session.submit("/new acme example.com")
+    ev = _of(session.events, "commands")[-1]
+    names = {c["name"] for c in ev["commands"]}
+    assert {"/new", "/status", "/stop", "/clear", "/help"} <= names
+    assert ev["completions"]["/open"] == ["acme"]
+    assert ev["completions"]["/report"] == ["technical", "executive", "scorecard"]
+
+
+def test_help_groups_details_and_aliases(session):
+    session.submit("/help")
+    assert "Engagement" in _lines(session)[-1] and "/status" in _lines(session)[-1]
+    session.submit("/? report")
+    assert _lines(session)[-1].startswith("/report [type]")
+    session.submit("/help quit")
+    assert "aliases:" in _lines(session)[-1] and "/exit" in _lines(session)[-1]
+    session.submit("/q")
+    assert _of(session.events, "quit")
+
+
+def test_unknown_command_suggests(session):
+    session.submit("/staus")
+    assert "Did you mean /status?" in _lines(session)[-1]
+
+
+def test_open_without_name_lists_and_marks_current(session):
+    session.submit("/new acme example.com")
+    session.submit("/new beta example.org")
+    session.submit("/open")
+    assert "● beta" in _lines(session)[-1] and "  acme" in _lines(session)[-1]
+
+
+def test_status_and_report_validation(session):
+    session.submit("/status")
+    assert "none" in _lines(session)[-1] and "ollama · tev1:0.8b" in _lines(session)[-1]
+    session.submit("/new acme example.com")
+    session.submit("/status")
+    assert "engagement  acme" in _lines(session)[-1] and "0 hosts" in _lines(session)[-1]
+    session.submit("/report bogus")
+    assert "technical, executive, scorecard" in _lines(session)[-1]
+
+
+async def test_stop_cancels_turn_and_busy_guard(session):
+    session.submit("/new acme example.com")
+    gate = asyncio.Event()
+
+    async def turn():
+        session.emit("busy", on=True)
+        try:
+            await gate.wait()
+        finally:
+            session.emit("busy", on=False)
+
+    session.spawn(turn(), turn=True)
+    await asyncio.sleep(0)
+    session.submit("again")  # second turn refused while one runs
+    assert not _of(session.events, "user") and "still working" in _lines(session)[-1]
+    session.submit("/clear")
+    assert not _of(session.events, "clear")
+    session.handle({"op": "interrupt"})
+    await asyncio.sleep(0)
+    assert not session.turn_running() and "Stopped" in _lines(session)[-1]
+    assert [e["on"] for e in _of(session.events, "busy")] == [True, False]
+    session.submit("/clear")
+    assert _of(session.events, "clear")
+    session.submit("/stop")
+    assert _lines(session)[-1] == "Nothing is running."
+
+
+def test_retired_model_error_points_to_model_and_setup():
+    msg = bridge.error_text("deepseek-v4-flash was retired on September 25 (status code: 410)")
+    assert "/model" in msg and "/setup" in msg
+    assert "/setup" in bridge.error_text("Add usage credits (status code: 402)")
+    assert bridge.error_text("connection reset") == "error: connection reset"
 
 
 # ── end-to-end over real stdio ──────────────────────────────────────

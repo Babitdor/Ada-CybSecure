@@ -45,6 +45,14 @@ pick a model from the provider's live model list (or type a model id). The
 settings are saved to `.env` in the current directory, which `nova-secure` loads on every
 launch. Run `nova-secure` from the same directory afterwards.
 
+API keys and passwords (`ADA_LLM_API_KEY`, `ADA_NVD_API_KEY`, `ADA_NEO4J_PASSWORD`,
+`ADA_TOR_CONTROL_PASSWORD`) are not kept in `.env`: they go to the OS keychain (Windows
+Credential Manager, macOS Keychain, Secret Service on Linux), encrypted for your user
+account under the service name `nova-secure`. LLM keys are stored per provider. A key you
+type into `.env` by hand is moved into the keychain and removed from the file on the next
+launch. With no keychain (e.g. a headless container) the key stays in `.env`, owner-only,
+and the wizard warns you. A real environment variable always takes precedence.
+
 | Provider (`ADA_LLM_PROVIDER`) | Default base URL | Key |
 |---|---|---|
 | Ollama, local daemon (`ollama`) | `http://localhost:11434` | none |

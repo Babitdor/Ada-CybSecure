@@ -24,6 +24,7 @@ dependencies = [
     # Tor circuit control + reporting templates
     "stem>=1.8",
     "jinja2>=3.1",
+    "keyring>=24",   # API keys in the OS keychain, not .env
 ]
 
 [project.optional-dependencies]
